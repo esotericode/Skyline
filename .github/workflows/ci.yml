@@ -16,14 +16,15 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install pinned Rust
-        run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
+        # rustup reads the channel, profile and components from rust-toolchain.toml.
+        run: rustup toolchain install --no-self-update
       - name: Linux development libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libxi-dev libgl1-mesa-dev
       - name: Check release helper syntax
-        run: python -m py_compile scripts/publish-windows-release.py
+        run: python -m py_compile scripts/publish-windows-release.py scripts/windows-notices.py
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -36,12 +37,16 @@ jobs:
       # Main checks do not distribute rebuilt bytes under a previously used version.
       - name: Package development build
         id: package
-        if: github.event_name == 'workflow_dispatch'
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (runner.os == 'Windows' && github.event_name == 'push' &&
+           startsWith(github.ref, 'refs/heads/') &&
+           contains(github.event.head_commit.message, '[build windows]'))
         shell: bash
         run: scripts/package-dev-build.sh ${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x64' }} dist
       - name: Upload development build
         if: steps.package.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.package.outputs.name }}
           path: ${{ steps.package.outputs.path }}
@@ -55,7 +60,7 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Publish checked Windows binaries

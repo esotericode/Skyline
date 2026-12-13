@@ -1,7 +1,7 @@
 # Skyline
 
 A Rust desktop ROM manager for offline identification, explainable verification and
-file preservation across many systems. **0.0.4 is a read-only development build**
+file preservation across many systems. **0.0.6 is a read-only Windows testing build**
 for loose and zipped cartridge files and local Logiqx XML DATs. NES, SNES, Nintendo 64, GBA,
 DS, Sega, Atari, PC Engine, Neo Geo Pocket, WonderSwan and other loose representations
 share the same byte-verification pipeline. See [format coverage](docs/formats.md)
@@ -10,14 +10,24 @@ No-Intro in one click. Custom DAT folders still work. On 2026-12-12 Skyline
 imported all 260 catalogs and 1,406,334 entries from the unfiltered release. Read [AGENTS.md](AGENTS.md)
 for project requirements and progress.
 
+## Windows x64
+
+[Download Skyline 0.0.6](https://github.com/esotericode/Skyline/releases/download/v0.0.6/Skyline-v0.0.6-windows-x64.zip)
+or read the [release notes and checksums](https://github.com/esotericode/Skyline/releases/tag/v0.0.6).
+Extract the ZIP and run `Skyline.exe`. The application needs OpenGL 2 or later.
+This unsigned testing prerelease is read-only. Interactive Windows acceptance
+is still pending.
+
 ## Build
 
-Install [Rust with rustup](https://rustup.rs/); the repo pins Rust 1.99.0. Windows
+Install [rustup](https://rustup.rs/). The project and CI use Rust 1.100.1,
+rustfmt and Clippy from [rust-toolchain.toml](rust-toolchain.toml). Windows
 needs MSVC C++ build tools and the Windows SDK. Install CMake and NASM for native TLS builds if required by AWS-LC. Linux development needs a C compiler,
 pkg-config, X11/XKB/OpenGL libraries (Ubuntu: `build-essential pkg-config libx11-dev
 libxkbcommon-dev libxi-dev libgl1-mesa-dev`). SQLite is bundled.
 
 ```sh
+rustup toolchain install --no-self-update
 cargo build --locked --workspace
 cargo test --locked --workspace
 cargo fmt --all -- --check
@@ -25,27 +35,13 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo run --locked -p skyline-desktop
 ```
 
-## Previous Windows testing release
-
-The public 0.0.3 build predates the managed database and online lookup.
-
-Get [Skyline 0.0.3 for Windows x64](https://github.com/esotericode/Skyline/releases/tag/v0.0.3).
-Download `Skyline-v0.0.3-windows-x64.zip`, extract it and run `Skyline.exe`.
-No installer is needed; OpenGL 2 or newer is required. The release includes SHA-256
-checksums, source/build provenance and known limitations. It is an unsigned testing
-prerelease, with native Windows GUI acceptance still pending.
-
-The Windows executable bytes are the same checked development build from source
-097518d0; publication corrects package documentation without recompiling or changing
-binaries. Version 0.0.3 appears in the header, About window and window title.
-
 ## Development builds
 
-Routine CI checks builds on Windows and Linux. Manual workflow runs can package
+CI builds on Windows and Linux. Manual workflow runs can package
 Actions artifacts (signed-in GitHub users; 30-day retention), named
 `Skyline-v<version>-dev.<commit>-<platform>`. Every different distributed testing
-build needs a fresh shared version. Main pushes do not automatically upload a newly
-rebuilt package under a version that has already been distributed.
+build needs a fresh shared version. A branch push explicitly marked
+`[build windows]` packages the Windows candidate. Routine pushes only run checks.
 
 A main commit explicitly marked `[release windows]` publishes the checked Windows
 artifact pinned in `.github/windows-release.json`, after both platform checks pass.
@@ -126,6 +122,6 @@ downloaded database. Use `import-folder` to index or refresh a custom folder bef
 selecting it with `--dats`. Retired snapshots stay in the scan history.
 
 See [architecture](docs/architecture.md), [versioning](docs/versioning.md),
-[dependency notices](docs/dependencies.md), [performance](docs/performance.md), and
+[dependency review](docs/dependencies.md), [performance](docs/performance.md), and
 [changelog](CHANGELOG.md). Native Windows GUI acceptance remains pending;
 Linux core checks do not establish desktop support. Code license awaits owner choice.

@@ -31,6 +31,10 @@ cp "$cli" "$stage/skyline-cli$exe"
 cp README.md CHANGELOG.md "$stage/"
 cp docs/dependencies.md "$stage/THIRD-PARTY-DEPENDENCIES.md"
 cp docs/dependency-inventory.tsv "$stage/"
+if [[ $platform == windows-x64 ]]; then
+    python scripts/windows-notices.py "$stage"
+    cp docs/game-database.md "$stage/GAME-DATABASE.md"
+fi
 cat > "$stage/BUILD-INFO.txt" <<EOF
 Skyline development build
 Version: $version (development testing build; no tagged GitHub Release)

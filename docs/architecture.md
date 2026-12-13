@@ -1,11 +1,13 @@
 # Skyline foundation
 
-Status: read-only development build, version 0.0.4. M0/M1 remain partial
+Status: read-only development build, version 0.0.6. M0/M1 remain partial
 until the platform and performance evidence in AGENTS.md is recorded.
 
 ## Decisions
 
-- Rust 1.99.0 is pinned; Cargo.lock pins the graph and direct versions are exact.
+- Rust 1.100.1 is pinned in `rust-toolchain.toml` for local builds and CI.
+  The workspace declares the same minimum. Cargo.lock pins the graph and direct
+  versions are exact.
 - skyline-core owns deterministic services/models/storage; skyline-desktop owns
   presentation/background jobs. skyline-cli exercises the same services offline.
 - egui/eframe 0.33.3 is the initial native prototype (MIT OR Apache-2.0), using

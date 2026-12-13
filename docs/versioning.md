@@ -19,8 +19,15 @@ Routine main checks do not redistribute freshly rebuilt binaries under an alread
 used version. Manual testing-artifact distribution requires an unused version for
 changed binary bytes. Documentation-only commits publish no new binaries and can
 retain the version. The local 0.0.4 development package includes the managed database
-and optional Hasheous lookup. It is unsigned and has no public tag. Use 0.0.5
-or later for the next different distributed binaries.
+and optional Hasheous lookup. The Rust 1.100.1 rebuild uses 0.0.5. Both local
+testing packages are unsigned and have no public tag. The GitHub-built
+Windows package uses 0.0.6, with the same application code as 0.0.5.
+Use 0.0.7 or later for the next different distributed binaries.
+
+A push to a branch with `[build windows]` in the head commit message requests
+a Windows artifact. This runs the existing checks before packaging. Manual
+workflow runs can still package both platforms. Include release notes in
+`docs/releases/<version>.md` before requesting publication.
 
 Windows testing releases use `.github/windows-release.json` to pin an already
 successful CI run, its exact source SHA, Windows artifact ID/name and SHA-256.

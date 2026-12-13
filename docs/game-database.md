@@ -1,6 +1,6 @@
 # Game database and online identification
 
-Skyline 0.0.4 can install the unfiltered No-Intro collection from the desktop.
+Skyline can install the unfiltered No-Intro collection from the desktop.
 Start with **Download game database**, or keep your existing folder under
 **Settings → Custom DAT folder**. Both sources use the same local verification
 rules. Switching sources changes the next scan. Existing scan results retain their

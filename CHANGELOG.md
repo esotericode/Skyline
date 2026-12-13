@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.6 — Windows testing prerelease (2026-12-12)
+
+- Packaged the managed game database, desktop refinements, optional Hasheous
+  suggestions and Rust 1.100.1 updates in a native Windows x64 build.
+- Added Windows dependency notices and the database guide to the package.
+  See the [release notes](docs/releases/0.0.6.md) for setup and limitations.
+
+## 0.0.5 — Toolchain maintenance (2026-12-12)
+
+- Moved both crates and CI from Rust 1.99.0 to 1.100.1. CI reads the same
+  toolchain file as local builds.
+- Updated crc32fast, libc, serde, sha1 and tempfile within their existing
+  compatibility ranges. Updated the GitHub checkout and artifact actions.
+- Kept the existing desktop toolkit and database format. See the
+  [dependency review](docs/dependencies.md) for the remaining warnings.
+
 ## 0.0.4 — Development build (2026-12-12)
 
 - Added one-click No-Intro database installation, local offline verification,
