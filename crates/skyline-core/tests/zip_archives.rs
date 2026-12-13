@@ -232,14 +232,24 @@ fn damaged_and_unusual_members_become_clear_records_and_the_scan_continues() {
         lying.explanation
     );
     let bzip2 = by_archive("bzip2.zip");
-    assert_eq!(bzip2.status, Verification::Unsupported);
+    assert_eq!(
+        bzip2.status,
+        Verification::Unsupported,
+        "{}",
+        bzip2.explanation
+    );
     assert!(
         bzip2.explanation.contains("Compression method 12"),
         "{}",
         bzip2.explanation
     );
     let encrypted = by_archive("encrypted.zip");
-    assert_eq!(encrypted.status, Verification::Unsupported);
+    assert_eq!(
+        encrypted.status,
+        Verification::Unsupported,
+        "{}",
+        encrypted.explanation
+    );
     assert!(
         encrypted.explanation.contains("Encrypted"),
         "{}",
@@ -331,4 +341,31 @@ fn implausibly_large_members_are_refused_before_decompression() {
     assert_eq!(record.result.status, Verification::Unsupported);
     assert!(record.result.explanation.contains("decompression bomb"));
     assert_eq!(report.hashed_bytes, 0);
+}
+
+#[test]
+fn unmatched_members_use_their_own_extension_and_keep_the_archive_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("multi.zip");
+    std::fs::write(
+        &path,
+        zip_bytes(&[
+            ("other/game.gba", &rom(1, 1024), CompressionMethod::Stored),
+            ("addon.future", &rom(2, 1024), CompressionMethod::Stored),
+            ("readme.txt", b"hello", CompressionMethod::Stored),
+        ]),
+    )
+    .unwrap();
+    let catalogs = vec![catalog("Next console", &[("new.future", &rom(3, 1024))])];
+    let report = scan(temp.path(), catalogs.clone());
+    let systems = CatalogIndex::new(catalogs).collection_systems(&report.records);
+    assert_eq!(systems.len(), 2);
+    assert_eq!(systems[0].name, "Game Boy Advance");
+    assert_eq!(systems[1].name, "Next console");
+    for system in systems {
+        assert_eq!((system.suggested_files, system.matched_files), (1, 0));
+        let row = &report.records[*system.rows.first().unwrap()];
+        assert_eq!(row.result.status, Verification::Unknown);
+        assert_eq!(row.path, path.canonicalize().unwrap());
+    }
 }

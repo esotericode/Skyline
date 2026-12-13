@@ -221,3 +221,61 @@ parse only changed DATs. Three simulated daily updates of two DATs (including th
 levelled off as freed pages were reused. Per-file lookup is a handful of indexed
 queries; ROM throughput remains bounded by hashing and storage.
 
+
+## Managed catalog and review — 2026-12-12
+
+Fedora Linux 45 x86_64, Intel Core Ultra 5 135U, 15 GiB RAM, Rust 1.99.0,
+optimized thin-LTO builds. This shared machine had variable background load.
+The measurements below do not establish Windows or GUI performance.
+
+### Catalog installation
+
+The test used the [unfiltered Fresh1G1R No-Intro release](https://github.com/UnluckyForSome/Fresh1G1R/releases/tag/daily-2026-12-12-1714).
+The ZIP contained 260 DATs and 1,406,334 entries in 99,123,807 compressed bytes.
+Its SHA-256 was `83c0a416ee8ce0d2698de523a7ff05c16689c95d133c38bcfd619df87ba2e0db`.
+Each first install used a new database. Reported wall time includes HTTPS,
+validation, parsing and SQLite work. The commands used
+`/usr/bin/time -v skyline-cli update-database <database>`. No ROMs were used.
+
+| Implementation | Wall time | Peak RSS (KiB) |
+| --- | ---: | ---: |
+| Development importer maintaining indexes during insertion | 94.79 s | 465,440 |
+| Bulk index construction before dependency refresh | 12.45 s | 508,928 |
+| Bulk index construction after dependency refresh | 17.60 s | 459,324 |
+| Unchanged release check immediately afterward | 0.39 s | 10,612 |
+
+The installer built the digest and size indexes after inserting the entries
+in the same transaction. TLS and database dependencies also changed between
+runs, so these single observations do not isolate the effect of indexing.
+The last database measured 649.4 MiB. The catalog and entry counts matched
+the receipt and SQLite `PRAGMA quick_check` returned `ok`. The repeat check
+kept the original installation timestamp and skipped downloading the ZIP.
+
+### Synthetic comparison
+
+The same `cargo run --locked --release -p skyline-core --example baseline`
+fixture described above ran on the original source at `dbd6142` and 0.0.4.
+Each column is the median of three runs. Each run used a fresh database and
+warm queries. There was no deliberate cache flush. The old runs alternated
+with the intermediate build. The final runs followed the SQL adjustment.
+
+| Measurement | 0.0.3 | 0.0.4 |
+| --- | ---: | ---: |
+| 10k query/sort p95 | 5.22 ms | 3.49 ms |
+| 100k query/sort p95 | 50.42 ms | 38.45 ms |
+| 100k index build | 177.02 ms | 139.30 ms |
+| 100k exact lookup p95 | 4.35 µs | 4.26 µs |
+| 100k save | 542.80 ms | 735.18 ms |
+| 100k load | 345.97 ms | 407.81 ms |
+| Four hashes, memory input | 390.30 MiB/s | 335.61 MiB/s |
+
+Immediately after the SQLite upgrade, 100k lookup p95 rose to 51.56 µs.
+A separate 3,000-lookup diagnostic against the installed database recorded
+3,000 statement recompilations with bare parameters and zero when casting
+the bound values to the types of their corresponding indexed columns. The
+fixed lookup uses the same digest comparisons and retains every candidate.
+
+Save, load and hashing were slower in these runs. Times varied substantially
+even within one build (0.0.4 saves ranged from 497 to 784 ms). Repeat those
+measurements under controlled storage and CPU load on a Windows reference
+machine before attributing the differences to a specific change.

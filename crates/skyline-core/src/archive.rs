@@ -124,15 +124,19 @@ pub fn scan_zip(
     }
     let mut records = Vec::new();
     let mut hashed_bytes = 0;
+    // Bound cumulative work including corrupt streams that never finish hashing.
+    let mut remaining = MAX_MEMBER_BYTES * 2;
     for position in 0..archive.len() {
         cancel.check()?;
-        let (name, size, stored, is_dir) = match archive.by_index_raw(position) {
-            Ok(entry) => (
-                entry.name().to_owned(),
+        let (name, size, stored, is_dir) = match archive.by_index_raw(position).and_then(|entry| {
+            Ok((
+                entry.name()?.into_owned(),
                 entry.size(),
                 entry.compressed_size(),
                 entry.is_dir(),
-            ),
+            ))
+        }) {
+            Ok(metadata) => metadata,
             Err(error) => {
                 let (status, explanation) = open_failure(&error);
                 records.push(member_record(
@@ -179,6 +183,15 @@ pub fn scan_zip(
             ));
             continue;
         }
+        let Some(budget) = remaining.checked_sub(size) else {
+            records.push(archive_record(
+                path,
+                Verification::Unsupported,
+                "Stopped inspecting this ZIP at the 32 GiB decompression limit.".into(),
+            ));
+            break;
+        };
+        remaining = budget;
         let member = match archive.by_index(position) {
             Ok(member) => member,
             Err(error) => {
@@ -223,11 +236,28 @@ pub fn scan_zip(
             }
             Err(_) if cancel.is_cancelled() => return Err(anyhow!("Job cancelled")),
             Err(error) => {
+                // Some decoders are initialized lazily on the first read.
+                if let Some(zip_error) = error
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::get_ref)
+                    .and_then(|cause| cause.downcast_ref::<ZipError>())
+                    .filter(|cause| {
+                        matches!(
+                            cause,
+                            ZipError::UnsupportedArchive(_)
+                                | ZipError::CompressionMethodNotSupported(_)
+                        )
+                    })
+                {
+                    let (status, explanation) = open_failure(zip_error);
+                    records.push(member_record(path, &name, status, explanation));
+                    continue;
+                }
                 let message = format!("{error:#}");
                 let explanation = if message.contains("Invalid checksum") {
                     "Member failed its CRC check; the archive is damaged.".to_owned()
                 } else {
-                    format!("Damaged ZIP member: {message}.")
+                    format!("Damaged ZIP member (declares {size} bytes). {message}.")
                 };
                 records.push(member_record(
                     path,

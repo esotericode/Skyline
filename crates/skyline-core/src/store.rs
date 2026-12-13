@@ -1,3 +1,4 @@
+mod managed;
 use crate::{
     catalog::{ImportedCatalog, MAX_DAT_BYTES, PARSER_REVISION, parse_dat, read_path},
     catalog_folder::{IntakeReport, MAX_FOLDER_BYTES, MAX_FOLDER_ENTRIES, discover, folder_key},
@@ -98,6 +99,8 @@ impl Store {
             "CREATE UNIQUE INDEX IF NOT EXISTS catalogs_id ON catalogs(catalog_id);",
         )?;
         transaction.execute_batch(reference::SCHEMA)?;
+        transaction.execute_batch(reference::INDEXES)?;
+        transaction.execute_batch("CREATE TABLE IF NOT EXISTS provider_pauses(provider TEXT PRIMARY KEY, until INTEGER NOT NULL);")?;
         let warnings = refresh_catalog_caches(&transaction, cancel)?;
         cancel.check()?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -119,9 +122,18 @@ impl Store {
         &self.warnings
     }
 
+    /// Logical SQLite size, including uncheckpointed pages and all local sources.
+    pub fn database_size(&self) -> Result<u64> {
+        Ok(self.db.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn import_catalog(&mut self, imported: &ImportedCatalog) -> Result<()> {
         let transaction = self.db.transaction()?;
-        insert_catalog(&transaction, imported)?;
+        insert_catalog(&transaction, imported, &Cancellation::default())?;
         transaction.execute(
             "INSERT OR IGNORE INTO manual_catalogs VALUES (?1,?2)",
             params![
@@ -175,9 +187,8 @@ impl Store {
             .collect()
     }
 
-    fn active_infos(&self, folder: Option<&Path>) -> Result<Vec<(i64, CatalogInfo)>> {
-        let key = active_key(folder)?;
-        let mut statement = self.db.prepare(&format!(
+    fn active_infos(db: &Connection, key: Option<String>) -> Result<Vec<(i64, CatalogInfo)>> {
+        let mut statement = db.prepare(&format!(
             "SELECT c.catalog_id,c.json,c.entry_count FROM catalogs c WHERE {ACTIVE} ORDER BY c.system,c.sha256"
         ))?;
         let rows = statement.query_map([key], |row| {
@@ -205,8 +216,7 @@ impl Store {
 
     /// Metadata of active catalogs, without entries.
     pub fn catalog_infos(&self, folder: Option<&Path>) -> Result<Vec<CatalogInfo>> {
-        Ok(self
-            .active_infos(folder)?
+        Ok(Self::active_infos(&self.db, active_key(folder)?)?
             .into_iter()
             .map(|(_, info)| info)
             .collect())
@@ -214,19 +224,33 @@ impl Store {
 
     /// What presentation needs from active catalogs, without loading their entries.
     pub fn reference_summary(&self, folder: Option<&Path>) -> Result<ReferenceSummary> {
-        Ok(self.catalog_index(folder)?.summary())
+        self.summary_for_key(active_key(folder)?)
+    }
+
+    fn summary_for_key(&self, key: Option<String>) -> Result<ReferenceSummary> {
+        let read = self.db.unchecked_transaction()?;
+        let summary = CatalogIndex::summarize(&read, Self::active_infos(&read, key)?)?;
+        read.commit()?;
+        Ok(summary)
     }
 
     /// An index over active catalogs on its own read-only connection, so a scan can
     /// look entries up while this store saves results.
     pub fn catalog_index(&self, folder: Option<&Path>) -> Result<CatalogIndex> {
-        let infos = self.active_infos(folder)?;
+        self.index_for_key(active_key(folder)?)
+    }
+
+    fn index_for_key(&self, key: Option<String>) -> Result<CatalogIndex> {
         let db = Connection::open_with_flags(
             &self.path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .context("Opening the reference index")?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Keep ids and their entries from a single WAL snapshot, even if
+        // another Skyline instance replaces catalogs during a long scan.
+        db.execute_batch("BEGIN DEFERRED")?;
+        let infos = Self::active_infos(&db, key)?;
         CatalogIndex::open(db, infos)
     }
 
@@ -263,6 +287,7 @@ impl Store {
         let transaction = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deferred = reference::defer_indexes_if_empty(&transaction)?;
         let mut next: BTreeMap<PathBuf, (String, String)> = {
             let mut statement = transaction
                 .prepare("SELECT path,sha256,system FROM catalog_files WHERE folder=?1")?;
@@ -335,6 +360,7 @@ impl Store {
                         catalog,
                         snapshot: bytes,
                     },
+                    cancel,
                 )?;
                 report.parsed += 1;
                 system
@@ -371,7 +397,11 @@ impl Store {
             )?;
         }
         cancel.check()?;
+        if deferred {
+            reference::build_indexes(&transaction, cancel)?;
+        }
         prune_unused_catalogs(&transaction)?;
+        cancel.check()?;
         transaction.commit()?;
         self.compact(VACUUM_FREE_BYTES, 8)?;
         progress(report.discovered, report.discovered, &report.folder);
@@ -398,12 +428,23 @@ impl Store {
     /// Transactionally replaces only the last *completed* scan. The caller must never
     /// use this for a cancelled/failed scan. Collection source files are never opened for write.
     pub fn save_completed_scan(&mut self, records: &[FileRecord]) -> Result<()> {
+        self.save_scan_cancellable(records, &Cancellation::default())
+    }
+
+    /// Keep the previous collection if the user cancels during serialization.
+    pub fn save_scan_cancellable(
+        &mut self,
+        records: &[FileRecord],
+        cancel: &Cancellation,
+    ) -> Result<()> {
+        cancel.check()?;
         let transaction = self.db.transaction()?;
         transaction.execute("DELETE FROM collection", [])?;
         {
             let mut statement = transaction
                 .prepare("INSERT INTO collection(path,status,sha256,json) VALUES (?1,?2,?3,?4)")?;
             for record in records {
+                cancel.check()?;
                 statement.execute(params![
                     record.path.to_string_lossy(),
                     record.result.status.label(),
@@ -412,6 +453,7 @@ impl Store {
                 ])?;
             }
         }
+        cancel.check()?;
         transaction.commit()?;
         Ok(())
     }
@@ -478,7 +520,11 @@ fn metadata_json(catalog: &Catalog) -> Result<String> {
     })?)
 }
 
-fn insert_catalog(transaction: &Transaction<'_>, imported: &ImportedCatalog) -> Result<()> {
+fn insert_catalog(
+    transaction: &Transaction<'_>,
+    imported: &ImportedCatalog,
+    cancel: &Cancellation,
+) -> Result<()> {
     let catalog = &imported.catalog;
     let calculated = format!("{:x}", Sha256::digest(&imported.snapshot));
     if calculated != catalog.provenance.snapshot_sha256 {
@@ -506,7 +552,7 @@ fn insert_catalog(transaction: &Transaction<'_>, imported: &ImportedCatalog) -> 
             params![calculated, catalog.provenance.system],
             |row| row.get(0),
         )?;
-        reference::insert_entries(transaction, id, catalog)?;
+        reference::insert_entries(transaction, id, catalog, cancel)?;
     }
     Ok(())
 }
@@ -586,7 +632,7 @@ fn refresh_catalog_caches(
                 // The import's origin, time, publisher and license metadata remain immutable.
                 refreshed.provenance = old.provenance;
                 reference::delete_entries(transaction, id)?;
-                reference::insert_entries(transaction, id, &refreshed)?;
+                reference::insert_entries(transaction, id, &refreshed, cancel)?;
                 transaction.execute(
                     "UPDATE catalogs SET json=?1,parser_revision=?2,automatic=?3,entry_count=?4 WHERE catalog_id=?5",
                     params![
@@ -604,7 +650,7 @@ fn refresh_catalog_caches(
                 // working; the refresh is retried by a later build or open.
                 if !old.entries.is_empty() {
                     reference::delete_entries(transaction, id)?;
-                    reference::insert_entries(transaction, id, &old)?;
+                    reference::insert_entries(transaction, id, &old, cancel)?;
                     transaction.execute(
                         "UPDATE catalogs SET json=?1 WHERE catalog_id=?2",
                         params![metadata_json(&old)?, id],
@@ -634,7 +680,10 @@ fn reparse(
         )
         .context("The preserved DAT snapshot is missing")?;
     if bytes.len() as u64 > MAX_DAT_BYTES {
-        bail!("Preserved DAT exceeds the 64 MiB limit");
+        bail!(
+            "Preserved DAT exceeds the {} MiB limit",
+            crate::catalog::MAX_DAT_MIB
+        );
     }
     if format!("{:x}", Sha256::digest(&bytes)) != sha256
         || old.provenance.snapshot_sha256 != sha256

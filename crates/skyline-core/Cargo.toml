@@ -16,12 +16,12 @@ crc32fast.workspace = true
 quick-xml.workspace = true
 rusqlite.workspace = true
 zip.workspace = true
+tempfile.workspace = true
+httpdate = "=1.0.3"
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.190"
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [[bin]]
 name = "skyline-cli"

@@ -26,17 +26,42 @@ pub(crate) const SCHEMA: &str = "
         unsupported TEXT,
         PRIMARY KEY (catalog_id, entry)
     ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS entries_crc32 ON entries(crc32) WHERE crc32 IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS entries_md5 ON entries(md5) WHERE md5 IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS entries_sha1 ON entries(sha1) WHERE sha1 IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS entries_sha256 ON entries(sha256) WHERE sha256 IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS entries_size ON entries(size) WHERE size IS NOT NULL;
     CREATE TABLE IF NOT EXISTS catalog_extensions (
         catalog_id INTEGER NOT NULL,
         extension TEXT NOT NULL,
         entries INTEGER NOT NULL,
         PRIMARY KEY (catalog_id, extension)
     ) WITHOUT ROWID;";
+
+pub(crate) const INDEXES: &str = "
+    CREATE INDEX IF NOT EXISTS entries_crc32 ON entries(crc32) WHERE crc32 IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS entries_md5 ON entries(md5) WHERE md5 IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS entries_sha1 ON entries(sha1) WHERE sha1 IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS entries_sha256 ON entries(sha256) WHERE sha256 IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS entries_size ON entries(size) WHERE size IS NOT NULL;
+";
+
+/// Bulk-building sorted indexes avoids random writes for every hash in a new library.
+pub(crate) fn defer_indexes_if_empty(db: &Connection) -> Result<bool> {
+    let empty: bool = db.query_row("SELECT NOT EXISTS(SELECT 1 FROM entries)", [], |r| r.get(0))?;
+    if empty {
+        db.execute_batch("DROP INDEX IF EXISTS entries_crc32; DROP INDEX IF EXISTS entries_md5;
+        DROP INDEX IF EXISTS entries_sha1; DROP INDEX IF EXISTS entries_sha256; DROP INDEX IF EXISTS entries_size;")?;
+    }
+    Ok(empty)
+}
+
+pub(crate) fn build_indexes(db: &Connection, cancel: &crate::hash::Cancellation) -> Result<()> {
+    for sql in INDEXES
+        .split_terminator(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cancel.check()?;
+        db.execute_batch(sql)?;
+    }
+    Ok(())
+}
 
 const COLUMNS: &str = "catalog_id,entry,game,filename,size,crc32,md5,sha1,sha256,status,header,group_members,unsupported";
 
@@ -81,12 +106,20 @@ pub(crate) fn filename_extension(filename: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn insert_entries(db: &Connection, catalog_id: i64, catalog: &Catalog) -> Result<()> {
+pub(crate) fn insert_entries(
+    db: &Connection,
+    catalog_id: i64,
+    catalog: &Catalog,
+    cancel: &crate::hash::Cancellation,
+) -> Result<()> {
     let mut insert = db.prepare_cached(&format!(
         "INSERT INTO entries({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)"
     ))?;
     let mut extensions = BTreeMap::<String, i64>::new();
     for (index, entry) in catalog.entries.iter().enumerate() {
+        if index % 512 == 0 {
+            cancel.check()?;
+        }
         let (crc32, [md5, sha1, sha256]) = digest_columns(&entry.digests);
         let unsupported = (!entry.unsupported_algorithms.is_empty())
             .then(|| entry.unsupported_algorithms.join(","));
@@ -174,11 +207,14 @@ pub(crate) fn entries_of(db: &Connection, catalog_id: i64) -> Result<Vec<Catalog
 /// Entries sharing any supplied digest, as (catalog id, entry), in a stable order.
 pub(crate) fn by_digests(db: &Connection, digests: &Digests) -> Result<Vec<(i64, CatalogEntry)>> {
     let (crc32, [md5, sha1, sha256]) = digest_columns(digests);
+    // Keep the cached plan across calls. With STAT4, binding bare parameters
+    // here can trigger a fresh plan for every file. Cast the parameters to
+    // their storage types, leaving the indexed columns untouched.
     let mut statement = db.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM entries WHERE crc32=?1
-         UNION SELECT {COLUMNS} FROM entries WHERE md5=?2
-         UNION SELECT {COLUMNS} FROM entries WHERE sha1=?3
-         UNION SELECT {COLUMNS} FROM entries WHERE sha256=?4
+        "SELECT {COLUMNS} FROM entries WHERE crc32=CAST(?1 AS INTEGER)
+         UNION SELECT {COLUMNS} FROM entries WHERE md5=CAST(?2 AS BLOB)
+         UNION SELECT {COLUMNS} FROM entries WHERE sha1=CAST(?3 AS BLOB)
+         UNION SELECT {COLUMNS} FROM entries WHERE sha256=CAST(?4 AS BLOB)
          ORDER BY 1,2"
     ))?;
     let rows = statement.query_map(params![crc32, md5, sha1, sha256], entry_from_row)?;

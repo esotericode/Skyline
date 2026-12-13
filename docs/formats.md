@@ -88,7 +88,7 @@ Deflate64 members are read; encrypted members, other compression methods and nes
 archives are Unsupported, and damaged members (failed CRC, size mismatch) are read
 errors without stopping the scan. A member is never decompressed past its declared
 size; members over 16 GiB, or over 1 GiB claiming more than 1000× their stored size,
-are refused as possible decompression bombs. Archives listing more than 65,536 members
+are refused as possible decompression bombs. Each ZIP has a cumulative 32 GiB inspection budget. System hints use the member name. Archives listing more than 65,536 members
 are not inspected. A file named `.zip` that is not a ZIP is a read error, never hashed
 as a loose ROM. Matching a ZIP file *as a whole* against DAT entries that list `.zip`
 files stays inspection-only.
@@ -110,8 +110,7 @@ Tests use tiny synthetic bytes across all 37 common extension aliases, custom an
 extensionless DAT entries, multiple catalog/system identities, CLI/database roundtrips,
 raw representation differences and blocked containers. They establish byte-comparison
 behavior, not compatibility with every real-world dump or native Windows GUI usability.
-No commercial ROMs or third-party DAT bundles are committed. Provider downloads remain
-manual and offline verification makes no network requests.
+No commercial ROMs or third-party DAT bundles are committed. Verification works offline. [Database updates and lookups](game-database.md) run separately.
 
 Validation: [main source 5553c4b](https://github.com/esotericode/Skyline/commit/5553c4bc779dddfb965f7621dfb125b06a1c90ba)
 and [CI run 38312007058](https://github.com/esotericode/Skyline/actions/runs/38312007058):

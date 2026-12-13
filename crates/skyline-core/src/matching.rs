@@ -41,9 +41,10 @@ impl CatalogIndex {
         let mut infos = Vec::with_capacity(catalogs.len());
         for (position, catalog) in catalogs.iter().enumerate() {
             let id = position as i64 + 1;
-            reference::insert_entries(&transaction, id, catalog)?;
+            reference::insert_entries(&transaction, id, catalog, &Default::default())?;
             infos.push((id, CatalogInfo::of(catalog)));
         }
+        transaction.execute_batch(reference::INDEXES)?;
         transaction.commit()?;
         Self::open(db, infos)
     }
@@ -73,6 +74,22 @@ impl CatalogIndex {
             }
         }
         drop(statement);
+        let extension_families = Self::extensions(&db, &catalogs)?;
+        Ok(Self {
+            db,
+            catalogs,
+            sizes,
+            unsized_names,
+            extension_families,
+        })
+    }
+
+    fn extensions(
+        db: &Connection,
+        catalogs: &BTreeMap<i64, CatalogInfo>,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        let ids = serde_json::to_string(&catalogs.keys().collect::<Vec<_>>())?;
+        let active = "catalog_id IN (SELECT value FROM json_each(?1))";
         let mut extension_families = BTreeMap::<String, BTreeSet<String>>::new();
         let mut statement = db.prepare(&format!(
             "SELECT catalog_id,extension FROM catalog_extensions WHERE extension<>'' AND {active}"
@@ -87,12 +104,19 @@ impl CatalogIndex {
             }
         }
         drop(statement);
-        Ok(Self {
-            db,
-            catalogs,
-            sizes,
-            unsized_names,
-            extension_families,
+        Ok(extension_families)
+    }
+
+    /// Startup and database refresh only need catalog labels and hints.
+    /// Skip the full scan-size index until a scan actually starts.
+    pub(crate) fn summarize(
+        db: &Connection,
+        infos: Vec<(i64, CatalogInfo)>,
+    ) -> Result<ReferenceSummary> {
+        let catalogs = infos.iter().cloned().collect();
+        Ok(ReferenceSummary {
+            extension_families: Self::extensions(db, &catalogs)?,
+            catalogs: infos.into_iter().map(|(_, info)| info).collect(),
         })
     }
 

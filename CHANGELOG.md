@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.4 — Development build (2026-12-12)
+
+- Added one-click No-Intro database installation, local offline verification,
+  manual checks, optional weekly updates and switching back to custom DATs.
+- Added optional, per-file Hasheous suggestions for unknown files.
+- Redesigned first run, Settings, scan controls, filters and the file inspector.
+  A filtered-out row no longer leaves its details in view.
+- Fixed ZIP member system hints, bounded cumulative decompression, raised the
+  per-DAT limit to 128 MiB and limited expansion of repeated game titles.
+- Reduced initial database write volume by building the lookup indexes in bulk.
+  Startup now loads catalog metadata without constructing a full scan index.
+  Each scan pins a consistent catalog view. Cancellation preserves saved results.
+- Updated the XML, JSON, ZIP, URL and SQLite dependencies after a lockfile audit.
+  Digest matching reuses its prepared query plan. The CLI reports an unindexed
+  DAT folder or conflicting source choices before starting a scan.
+
 ## 0.0.3 — Windows testing prerelease (2026-10-13)
 
 - Right-click a collection row to show the file in the file manager (Explorer selects

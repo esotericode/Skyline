@@ -12,7 +12,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const MAX_DAT_BYTES: u64 = 64 * 1024 * 1024;
+// The unfiltered PS Vita catalog alone is already 77 MiB.
+pub const MAX_DAT_MIB: u64 = 128;
+pub const MAX_DAT_BYTES: u64 = MAX_DAT_MIB * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 1_000_000;
 /// Increment whenever parsing semantics change so saved derived entries are refreshed.
 pub const PARSER_REVISION: i64 = 3;
@@ -59,7 +61,7 @@ pub(crate) fn read_path(path: &Path, cancel: &Cancellation) -> Result<Vec<u8>> {
         bail!("DAT must be a regular file");
     }
     if before.len() > MAX_DAT_BYTES {
-        bail!("DAT exceeds the 64 MiB import limit");
+        bail!("DAT exceeds the {MAX_DAT_MIB} MiB import limit");
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -79,7 +81,7 @@ pub(crate) fn read_path(path: &Path, cancel: &Cancellation) -> Result<Vec<u8>> {
         bail!("DAT links are skipped");
     }
     let mut reader = (&file).take(MAX_DAT_BYTES + 1);
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(opened.len().min(MAX_DAT_BYTES) as usize);
     let mut chunk = [0_u8; 64 * 1024];
     loop {
         cancel.check()?;
@@ -89,7 +91,7 @@ pub(crate) fn read_path(path: &Path, cancel: &Cancellation) -> Result<Vec<u8>> {
         }
         bytes.extend_from_slice(&chunk[..n]);
         if bytes.len() as u64 > MAX_DAT_BYTES {
-            bail!("DAT exceeds the 64 MiB import limit");
+            bail!("DAT exceeds the {MAX_DAT_MIB} MiB import limit");
         }
     }
     cancel.check()?;
@@ -124,7 +126,7 @@ fn attributes(event: &BytesStart<'_>, reader: &Reader<&[u8]>) -> Result<BTreeMap
         let attribute = attribute.context("Invalid/duplicate XML attribute")?;
         let key = std::str::from_utf8(attribute.key.as_ref())?.to_owned();
         let value = attribute
-            .decode_and_unescape_value(reader.decoder())?
+            .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder())?
             .into_owned();
         if key.len() > MAX_TEXT || value.len() > MAX_TEXT {
             bail!("DAT attribute exceeds 8192 characters");
@@ -205,7 +207,7 @@ pub fn parse_dat(
     cancel: &Cancellation,
 ) -> Result<Catalog> {
     if bytes.len() as u64 > MAX_DAT_BYTES {
-        bail!("DAT exceeds the 64 MiB import limit");
+        bail!("DAT exceeds the {MAX_DAT_MIB} MiB import limit");
     }
     std::str::from_utf8(bytes).context("Only UTF-8 DAT files are currently supported")?;
     let mut reader = Reader::from_reader(bytes);
@@ -216,6 +218,8 @@ pub fn parse_dat(
     let mut header = BTreeMap::<String, String>::new();
     let mut game = None::<String>;
     let mut group_start = 0;
+    // A single long game title can be repeated across thousands of tiny ROM tags.
+    let mut title_bytes = 0_u64;
     let mut entries = Vec::new();
     loop {
         cancel.check()?;
@@ -254,7 +258,12 @@ pub fn parse_dat(
                     if entries.len() >= MAX_ENTRIES {
                         bail!("DAT exceeds one million ROM entries");
                     }
-                    entries.push(entry(&attrs, game.as_deref().context("ROM outside game")?)?);
+                    let title = game.as_deref().context("ROM outside game")?;
+                    title_bytes += title.len() as u64;
+                    if title_bytes > MAX_DAT_BYTES {
+                        bail!("Expanded game titles exceed the {MAX_DAT_MIB} MiB limit");
+                    }
+                    entries.push(entry(&attrs, title)?);
                 }
                 if matches!(tag.as_str(), "disk" | "software" | "part" | "dataarea") {
                     bail!(

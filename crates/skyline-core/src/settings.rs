@@ -28,15 +28,18 @@ impl CatalogChoice {
 }
 
 /// Bump when a saved field changes meaning, and migrate it in `AppSettings::migrate`.
-pub const SETTINGS_REVISION: u32 = 2;
+pub const SETTINGS_REVISION: u32 = 3;
 
-/// Local preferences only. They never authorize a scan/import or a source mutation.
+/// Network use defaults off, including when loading older settings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     /// Field-level default: preferences saved before revisions existed read as 0.
     #[serde(default)]
     pub revision: u32,
+    pub managed: bool,
+    pub weekly_updates: bool,
+    pub online_lookup: bool,
     pub dat_path: String,
     pub dat_folder: String,
     pub root_path: String,
@@ -54,6 +57,9 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             revision: SETTINGS_REVISION,
+            managed: false,
+            weekly_updates: false,
+            online_lookup: false,
             dat_path: String::new(),
             dat_folder: String::new(),
             root_path: String::new(),
@@ -84,6 +90,11 @@ impl AppSettings {
             self.collection_system = self
                 .collection_system
                 .map(|label| crate::systems::system_family(&label).to_owned());
+        }
+        if self.revision < 3 {
+            self.managed = false;
+            self.weekly_updates = false;
+            self.online_lookup = false;
         }
         self.revision = SETTINGS_REVISION;
         self

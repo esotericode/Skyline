@@ -1,7 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod controls;
+mod jobs;
 mod preferences;
 mod reveal;
+mod theme;
+use jobs::*;
 
 use anyhow::{Context, Result};
 use eframe::egui::{self, Color32, RichText};
@@ -10,6 +14,7 @@ use skyline_core::{
     catalog_folder::IntakeReport,
     hash::Cancellation,
     model::{FileRecord, Verification},
+    online::{self, DatabaseInfo, Suggestion},
     scan::{ScanOptions, ScanProgress, scan_folder},
     settings::{AppSettings, SETTINGS_REVISION},
     store::Store,
@@ -21,227 +26,15 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver},
     },
     time::{Duration, Instant},
 };
 
-enum Event {
-    Progress(ScanProgress),
-    Loaded(Box<LoadedState>),
-    References(Box<ReferenceState>),
-    CatalogProgress(usize, usize, PathBuf),
-    Scanned(Vec<FileRecord>, Vec<CollectionSystem>, String),
-    Failed(String),
-    SettingsSaved(Box<AppSettings>),
-    SettingsFailed(String),
-    PathPicked(PathChoice, Option<PathBuf>),
-}
-
-struct LoadedState {
-    references: Arc<ReferenceSummary>,
-    records: Vec<FileRecord>,
-    settings: AppSettings,
-    settings_warning: Option<String>,
-    intake: Option<IntakeReport>,
-    systems: Vec<CollectionSystem>,
-}
-
-struct ReferenceState {
-    requested_folder: String,
-    references: Arc<ReferenceSummary>,
-    intake: Option<IntakeReport>,
-    warning: Option<String>,
-}
-
-#[derive(Clone, Copy)]
-enum PathChoice {
-    Dats,
-    Folder,
-}
-
-enum Job {
-    Load,
-    SyncCatalogFolder(PathBuf),
-    Scan {
-        root: PathBuf,
-        exclusions: Vec<PathBuf>,
-        dat_folder: Option<PathBuf>,
-    },
-    SaveSettings(AppSettings),
-    PickPath {
-        kind: PathChoice,
-        dialog: rfd::FileDialog,
-    },
-}
-
-fn run_job(
-    job: Job,
-    database: PathBuf,
-    cancel: Cancellation,
-    sender: SyncSender<Event>,
-    ctx: egui::Context,
-) {
-    let settings_job = matches!(&job, Job::SaveSettings(_));
-    let result = (|| -> Result<Event> {
-        cancel.check()?;
-        match job {
-            Job::Load => {
-                let store = Store::open_cancellable(&database, &cancel)?;
-                let (settings, mut settings_warning) = match store.settings() {
-                    Ok(settings) => (settings, None),
-                    Err(error) => (
-                        AppSettings::default(),
-                        Some(format!(
-                            "Saved preferences could not be restored; using defaults. {error:#}"
-                        )),
-                    ),
-                };
-                if !store.warnings().is_empty() {
-                    let warnings = store.warnings().join(" · ");
-                    settings_warning = Some(match settings_warning {
-                        Some(previous) => format!("{previous} · {warnings}"),
-                        None => warnings,
-                    });
-                }
-                // Catalog metadata only; entries stay in the indexed database.
-                let references = store.reference_summary(
-                    (!settings.dat_folder.is_empty())
-                        .then(|| std::path::Path::new(&settings.dat_folder)),
-                )?;
-                let records = store.collection()?;
-                let systems = collection_systems(&records, &references);
-                Ok(Event::Loaded(Box::new(LoadedState {
-                    references: Arc::new(references),
-                    records,
-                    systems,
-                    intake: if settings.dat_folder.is_empty() {
-                        None
-                    } else {
-                        store.catalog_folder_report(std::path::Path::new(&settings.dat_folder))?
-                    },
-                    settings,
-                    settings_warning,
-                })))
-            }
-            Job::SyncCatalogFolder(path) => {
-                let mut store = Store::open_cancellable(&database, &cancel)?;
-                let intake = sync_references(&mut store, &path, &cancel, &sender, &ctx)?;
-                Ok(Event::References(Box::new(ReferenceState {
-                    requested_folder: path.to_string_lossy().into_owned(),
-                    references: Arc::new(store.reference_summary(Some(&path))?),
-                    intake: Some(intake),
-                    warning: None,
-                })))
-            }
-            Job::Scan {
-                root,
-                exclusions,
-                dat_folder,
-            } => {
-                let mut store = Store::open_cancellable(&database, &cancel)?;
-                let index = if let Some(path) = dat_folder {
-                    let (intake, warning) =
-                        match sync_references(&mut store, &path, &cancel, &sender, &ctx) {
-                            Ok(report) => (Some(report), None),
-                            Err(error) => {
-                                cancel.check()?;
-                                if store.catalog_infos(Some(&path))?.is_empty() {
-                                    return Err(error);
-                                }
-                                (
-                                    store.catalog_folder_report(&path)?,
-                                    Some(format!(
-                                        "DAT folder unavailable; using saved references. {error:#}"
-                                    )),
-                                )
-                            }
-                        };
-                    let index = store.catalog_index(Some(&path))?;
-                    sender.send(Event::References(Box::new(ReferenceState {
-                        requested_folder: path.to_string_lossy().into_owned(),
-                        references: Arc::new(index.summary()),
-                        intake,
-                        warning,
-                    })))?;
-                    ctx.request_repaint();
-                    index
-                } else {
-                    store.catalog_index(None)?
-                };
-                let mut last_progress = Instant::now() - Duration::from_secs(1);
-                let report = scan_folder(
-                    &root,
-                    &index,
-                    &ScanOptions { exclusions },
-                    &cancel,
-                    |progress| {
-                        if last_progress.elapsed() >= Duration::from_millis(100) {
-                            // Progress can be dropped under load; the final result is reliably delivered.
-                            let _ = sender.try_send(Event::Progress(progress));
-                            ctx.request_repaint();
-                            last_progress = Instant::now();
-                        }
-                    },
-                )?;
-                let status = if report.cancelled {
-                    format!(
-                        "Cancelled · {} partial rows · previous saved scan retained",
-                        report.records.len()
-                    )
-                } else {
-                    cancel.check()?;
-                    store.save_completed_scan(&report.records)?;
-                    format!(
-                        "Scan saved · {} rows · {:.2} MiB hashed",
-                        report.records.len(),
-                        report.hashed_bytes as f64 / 1_048_576.0
-                    )
-                };
-                let systems = index.collection_systems(&report.records);
-                Ok(Event::Scanned(report.records, systems, status))
-            }
-            Job::SaveSettings(settings) => {
-                Store::open_cancellable(&database, &cancel)?.save_settings(&settings)?;
-                Ok(Event::SettingsSaved(Box::new(settings)))
-            }
-            Job::PickPath { kind, dialog } => {
-                let path = match kind {
-                    PathChoice::Dats | PathChoice::Folder => dialog.pick_folder(),
-                };
-                Ok(Event::PathPicked(
-                    kind,
-                    if cancel.is_cancelled() { None } else { path },
-                ))
-            }
-        }
-    })();
-    let event = result.unwrap_or_else(|error| {
-        if settings_job {
-            Event::SettingsFailed(format!("{error:#}"))
-        } else {
-            Event::Failed(format!("{error:#}"))
-        }
-    });
-    let _ = sender.send(event);
-    ctx.request_repaint();
-}
-
-fn sync_references(
-    store: &mut Store,
-    path: &std::path::Path,
-    cancel: &Cancellation,
-    sender: &SyncSender<Event>,
-    ctx: &egui::Context,
-) -> Result<IntakeReport> {
-    let mut last = Instant::now() - Duration::from_secs(1);
-    store.sync_catalog_folder(path, cancel, |done, total, path| {
-        if last.elapsed() >= Duration::from_millis(100) || done == total {
-            let _ = sender.try_send(Event::CatalogProgress(done, total, path.into()));
-            ctx.request_repaint();
-            last = Instant::now();
-        }
-    })
+#[derive(PartialEq, Eq)]
+enum OnlineAction {
+    Configure,
+    Lookup,
 }
 
 struct Skyline {
@@ -271,6 +64,16 @@ struct Skyline {
     receiver: Option<Receiver<Event>>,
     cancel: Cancellation,
     show_about: bool,
+    show_settings: bool,
+    managed: bool,
+    weekly_updates: bool,
+    online_lookup: bool,
+    managed_info: Option<DatabaseInfo>,
+    database_bytes: u64,
+    database_progress: Option<online::Progress>,
+    draft_folder: String,
+    suggestions: HashMap<String, Option<Suggestion>>,
+    next_retry: u64,
     scroll_offset: f32,
     viewport_height: f32,
     scroll_request: Option<f32>,
@@ -287,12 +90,14 @@ struct Skyline {
 
 impl Skyline {
     fn new(cc: &eframe::CreationContext<'_>, database: PathBuf) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(20, 24, 31);
-        visuals.window_fill = Color32::from_rgb(25, 30, 39);
-        visuals.selection.bg_fill = Color32::from_rgb(32, 91, 103);
-        cc.egui_ctx.set_visuals(visuals);
-        let mut app = Self {
+        theme::install(&cc.egui_ctx);
+        let mut app = Self::empty(database);
+        app.start(Job::Load, &cc.egui_ctx);
+        app
+    }
+
+    fn empty(database: PathBuf) -> Self {
+        Self {
             database,
             references: Arc::default(),
             records: vec![],
@@ -318,6 +123,16 @@ impl Skyline {
             receiver: None,
             cancel: Cancellation::default(),
             show_about: false,
+            show_settings: false,
+            managed: false,
+            weekly_updates: false,
+            online_lookup: false,
+            managed_info: None,
+            database_bytes: 0,
+            database_progress: None,
+            draft_folder: String::new(),
+            suggestions: HashMap::new(),
+            next_retry: 0,
             scroll_offset: 0.0,
             viewport_height: 0.0,
             scroll_request: None,
@@ -330,9 +145,7 @@ impl Skyline {
             worker: None,
             saving_preferences: false,
             quit_after_picker: false,
-        };
-        app.start(Job::Load, &cc.egui_ctx);
-        app
+        }
     }
 
     fn start(&mut self, job: Job, ctx: &egui::Context) {
@@ -340,6 +153,18 @@ impl Skyline {
             return;
         }
         let (sender, receiver) = mpsc::sync_channel(16);
+        let action = match &job {
+            Job::Load => "Opening library…",
+            Job::UseDatabase { update: true } => {
+                self.next_retry = online::now() + 86400;
+                "Checking for database updates…"
+            }
+            Job::UseDatabase { update: false } => "Opening game database…",
+            Job::Lookup(_) => "Looking up a file on Hasheous…",
+            Job::Scan { .. } => "Scanning files…",
+            Job::SyncCatalogFolder(_) => "Indexing custom catalogs…",
+            _ => "Working…",
+        };
         self.cancel = Cancellation::default();
         self.receiver = Some(receiver);
         let quiet = matches!(&job, Job::SaveSettings(_));
@@ -355,7 +180,7 @@ impl Skyline {
             self.status = if self.picker_open {
                 "Choose a path in the dialog, or cancel there.".into()
             } else {
-                "Working…".into()
+                action.into()
             };
         }
         let database = self.database.clone();
@@ -391,6 +216,44 @@ impl Skyline {
             .unwrap_or_default();
         for event in events {
             match event {
+                Event::Download(progress) => self.database_progress = Some(progress),
+                Event::Database(info, references, warning, bytes) => {
+                    self.database_bytes = bytes;
+                    let unchanged = self.managed
+                        && self
+                            .managed_info
+                            .as_ref()
+                            .is_some_and(|old| old.sha256 == info.sha256);
+                    self.managed = true;
+                    self.managed_info = Some(*info);
+                    self.references = references;
+                    self.intake = None;
+                    self.error = warning;
+                    self.refresh_system_catalog_counts();
+                    self.status = if unchanged {
+                        "Game database ready"
+                    } else if self.records.is_empty() {
+                        "Game database installed"
+                    } else {
+                        "Game database updated · Rescan to refresh results"
+                    }
+                    .into();
+                    self.finish();
+                }
+                Event::Lookup(sha1, result) => {
+                    self.status = if result.is_some() {
+                        "Hasheous suggestion available in file details"
+                    } else {
+                        "No Hasheous match for this file"
+                    }
+                    .into();
+                    if self.online_lookup {
+                        self.suggestions.insert(sha1, result);
+                    } else {
+                        self.status = "Online lookup disabled".into();
+                    }
+                    self.finish();
+                }
                 Event::Progress(progress) => {
                     self.catalog_progress = None;
                     self.progress = Some(progress);
@@ -401,24 +264,29 @@ impl Skyline {
                 Event::Loaded(state) => {
                     self.references = state.references;
                     self.intake = state.intake;
+                    self.managed_info = state.managed_info;
+                    self.database_bytes = state.database_bytes;
                     self.apply_settings(&state.settings);
                     self.last_saved_settings = state.settings;
                     self.tracked_settings = self.current_settings();
                     self.settings_loaded = true;
                     self.error = state.settings_warning;
                     self.set_records(state.records, state.systems);
-                    self.status =
-                        "Ready · saved results are historical; rescan to refresh byte evidence"
-                            .into();
+                    self.status = if self.records.is_empty() {
+                        "Ready"
+                    } else {
+                        "Showing saved results · Scan again to check for changes"
+                    }
+                    .into();
                     self.finish();
                 }
                 Event::References(state) => {
                     self.references = state.references;
                     self.intake = state.intake;
-                    if self.dat_folder.trim() == state.requested_folder
-                        && let Some(report) = &self.intake
-                    {
+                    self.managed = false;
+                    if let Some(report) = &self.intake {
                         self.dat_folder = report.folder.to_string_lossy().into_owned();
+                        self.draft_folder = display_path(&report.folder).into_owned();
                     }
                     self.error = state.warning;
                     self.refresh_system_catalog_counts();
@@ -436,8 +304,12 @@ impl Skyline {
                     self.finish();
                 }
                 Event::Failed(error) => {
-                    self.error = Some(error);
-                    self.status = "Job stopped · previous saved data retained".into();
+                    if self.cancel.is_cancelled() {
+                        self.status = "Cancelled · Previous results retained".into();
+                    } else {
+                        self.error = Some(error);
+                        self.status = "Job stopped".into();
+                    }
                     self.finish();
                 }
                 Event::SettingsSaved(settings) => {
@@ -456,11 +328,7 @@ impl Skyline {
                             Ok(text) => {
                                 match kind {
                                     PathChoice::Dats => {
-                                        self.dat_folder = text;
-                                        self.references = Arc::default();
-                                        self.intake = None;
-                                        self.matched_systems =
-                                            collection_systems(&self.records, &self.references);
+                                        self.draft_folder = text;
                                         sync_folder = true;
                                     }
                                     PathChoice::Folder => self.root_path = text,
@@ -480,12 +348,16 @@ impl Skyline {
             }
         }
         if sync_folder && !self.quit_after_picker {
-            self.start(Job::SyncCatalogFolder(self.dat_folder.clone().into()), ctx);
+            self.start(
+                Job::SyncCatalogFolder(self.draft_folder.clone().into()),
+                ctx,
+            );
         }
     }
 
     fn finish(&mut self) {
         self.receiver = None;
+        self.database_progress = None;
         self.progress = None;
         self.catalog_progress = None;
         self.picker_open = false;
@@ -497,6 +369,9 @@ impl Skyline {
     fn current_settings(&self) -> AppSettings {
         AppSettings {
             revision: SETTINGS_REVISION,
+            managed: self.managed,
+            weekly_updates: self.weekly_updates,
+            online_lookup: self.online_lookup,
             dat_folder: self.dat_folder.clone(),
             dat_path: String::new(),
             root_path: self.root_path.clone(),
@@ -512,6 +387,10 @@ impl Skyline {
     }
 
     fn apply_settings(&mut self, settings: &AppSettings) {
+        self.managed = settings.managed;
+        self.weekly_updates = settings.weekly_updates;
+        self.online_lookup = settings.online_lookup;
+        self.draft_folder = display_path(std::path::Path::new(&settings.dat_folder)).into_owned();
         self.dat_folder = settings.dat_folder.clone();
         self.root_path = settings.root_path.clone();
         self.exclusions = settings.exclusions.clone();
@@ -553,10 +432,10 @@ impl Skyline {
         let dialog = match kind {
             PathChoice::Dats => {
                 let dialog = dialog.set_title("Choose your DAT folder");
-                if self.dat_folder.is_empty() {
+                if self.draft_folder.is_empty() {
                     dialog
                 } else {
-                    dialog.set_directory(&self.dat_folder)
+                    dialog.set_directory(&self.draft_folder)
                 }
             }
             PathChoice::Folder => {
@@ -594,17 +473,15 @@ impl Skyline {
     }
 
     fn refresh_system_catalog_counts(&mut self) {
-        for system in &mut self.matched_systems {
-            system.available_catalogs = self
-                .references
-                .catalogs
-                .iter()
-                .filter(|catalog| {
-                    catalog.entry_count > 0
-                        && system_family(&catalog.provenance.system) == system.name
-                })
-                .count();
+        self.matched_systems = collection_systems(&self.records, &self.references);
+        if self
+            .collection_system
+            .as_ref()
+            .is_some_and(|name| !self.matched_systems.iter().any(|s| s.name == *name))
+        {
+            self.collection_system = None;
         }
+        self.filter_rows();
     }
 
     fn filter_rows(&mut self) {
@@ -621,153 +498,74 @@ impl Skyline {
             self.sort,
             self.descending,
         );
+        if self
+            .selected_row
+            .is_some_and(|id| !self.visible.contains(&id))
+        {
+            self.selected_row = None;
+        }
     }
 
-    fn controls(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Skyline").size(24.0).strong());
-                ui.label(RichText::new("ROM library").color(Color32::from_gray(160)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(format!("v{VERSION} · About")).clicked() {
-                        self.show_about = true;
-                    }
-                    ui.label("Read-only preview");
-                });
-            });
-            ui.add_space(8.0);
-        });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if self.receiver.is_some() {
-                    ui.spinner();
-                }
-                if self.saving_preferences {
-                    ui.small("Saving preferences…");
-                }
-                if self.receiver.is_some()
-                    && !self.picker_open
-                    && !self.saving_preferences
-                    && ui.button("Cancel job").clicked()
-                {
-                    self.cancel.cancel();
-                    self.status = "Cancelling at the next safe boundary…".into();
-                }
-                ui.label(&self.status);
-                ui.label(format!(
-                    "{} / {} rows",
-                    self.visible.len(),
-                    self.records.len()
-                ));
-                if self.status_filter.is_none() && self.other_files > 0 {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} other files (readmes, artwork, saves) hidden",
-                            self.other_files
-                        ))
-                        .weak(),
-                    );
-                }
-            });
-            if let Some((done, total, path)) = &self.catalog_progress {
-                ui.label(format!(
-                    "Indexing DATs · {done}/{total} · {}",
-                    display_path(path)
-                ));
+    fn online_action(&self, ui: &mut egui::Ui, sha1: &str) -> Option<OnlineAction> {
+        ui.separator();
+        ui.strong("Online identification");
+        if !self.online_lookup {
+            if ui.button("Configure Hasheous…").clicked() {
+                return Some(OnlineAction::Configure);
             }
-            if let Some(progress) = &self.progress {
-                ui.label(format!(
-                    "{} complete · {:.1} MiB · {}",
-                    progress.completed_files,
-                    progress.hashed_bytes as f64 / 1_048_576.0,
-                    display_path(&progress.path)
-                ));
+        } else if let Some(result) = self.suggestions.get(sha1) {
+            if let Some(suggestion) = result {
+                ui.label(
+                    RichText::new(&suggestion.title)
+                        .strong()
+                        .color(theme::ACCENT),
+                );
+                if let Some(system) = &suggestion.system {
+                    ui.label(system);
+                }
+                if let Some(source) = &suggestion.source {
+                    ui.label(source);
+                }
+                ui.label("Hasheous suggestion only. Local status remains Unknown.");
+            } else {
+                ui.label("Hasheous found no match.");
             }
-            if let Some(error) = &self.error {
-                ui.colored_label(Color32::from_rgb(255, 170, 140), error);
+        } else {
+            ui.label("Share this file’s SHA-1 with Hasheous for a title suggestion.");
+            if ui
+                .add_enabled(
+                    self.receiver.is_none(),
+                    egui::Button::new("Look up on Hasheous"),
+                )
+                .clicked()
+            {
+                return Some(OnlineAction::Lookup);
             }
-        });
-        egui::SidePanel::left("sources").default_width(245.0).width_range(200.0..=420.0).resizable(true).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                // Restoring preferences must finish before the user can edit them.
-                if !self.settings_loaded && self.receiver.is_some() { ui.disable(); }
-                ui.add_space(8.0);
-                ui.heading("Reference folder");
-                ui.small("Add your DAT collection once. Skyline checks every catalog and chooses matching variants automatically.");
-                ui.add(egui::TextEdit::singleline(&mut self.dat_folder).hint_text("C:\\Catalogs").desired_width(f32::INFINITY));
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(self.receiver.is_none(), egui::Button::new("Choose DAT folder…")).clicked() {
-                        self.pick_path(PathChoice::Dats, ctx, frame);
-                    }
-                    if ui.add_enabled(self.receiver.is_none() && !self.dat_folder.trim().is_empty(), egui::Button::new("Refresh")).clicked() {
-                        self.start(Job::SyncCatalogFolder(self.dat_folder.trim().into()), ctx);
-                    }
-                });
-                ui.small(format!("{} catalogs ready", self.references.catalogs.len()));
-                if self.references.catalogs.is_empty() && self.dat_folder.is_empty() { ui.small("Choose a DAT folder to identify files. You can also scan first."); }
-                ui.collapsing("Reference details", |ui| {
-                    if let Some(report) = &self.intake {
-                        ui.small(format!("{} files found · {} parsed · {} cached · {} previous versions retained", report.discovered, report.parsed, report.cached, report.retained));
-                        for issue in &report.issues { ui.label(format!("{}: {}", display_path(&issue.path), issue.explanation)); }
-                        if report.omitted_issues > 0 { ui.label(format!("{} further issues omitted", report.omitted_issues)); }
-                    }
-                    ui.collapsing("All available catalogs", |ui| {
-                        for catalog in self.references.catalogs.iter() { ui.small(format!("{} · {}", catalog.name, catalog.version)); }
-                    });
-                });
-                ui.separator();
-                ui.heading("Your systems");
-                let mut changed = ui.selectable_value(&mut self.collection_system, None, "All files").changed();
-                for system in &self.matched_systems {
-                    changed |= ui.selectable_value(&mut self.collection_system, Some(system.name.clone()), &system.name).changed();
-                    ui.small(format!("{} matched · {} awaiting identification", system.matched_files, system.suggested_files));
-                    if system.available_catalogs == 0 && system.suggested_files > 0 { ui.small("No catalog available for this system. File extension suggests this family; bytes remain unverified."); }
-                    else if !system.used_catalogs.is_empty() { ui.small(format!("{} catalog variants used automatically", system.used_catalogs.len())); }
-                }
-                if self.matched_systems.is_empty() { ui.small("Systems appear after scanning your files."); }
-                if changed { self.filter_rows(); }
-                ui.separator();
-                ui.heading("Scan folder");
-                ui.label("ROM folder path");
-                ui.add(egui::TextEdit::singleline(&mut self.root_path).hint_text("C:\\ROMs").desired_width(f32::INFINITY));
-                if ui.add_enabled(self.receiver.is_none(), egui::Button::new("Choose folder…")).clicked() {
-                    self.pick_path(PathChoice::Folder, ctx, frame);
-                }
-                ui.collapsing("Scan options", |ui| {
-                    ui.label("Exclude relative prefixes (one per line)");
-                    ui.add(egui::TextEdit::multiline(&mut self.exclusions).desired_rows(2).desired_width(f32::INFINITY).hint_text("Backups\nUnsorted"));
-                });
-                if ui.add_enabled(self.receiver.is_none() && !self.root_path.trim().is_empty(), egui::Button::new("Scan and verify")).clicked() {
-                    self.start(Job::Scan {
-                        root: self.root_path.trim().into(),
-                        exclusions: self.exclusions.lines().map(str::trim).filter(|s| !s.is_empty()).map(Into::into).collect(),
-                        dat_folder: (!self.dat_folder.trim().is_empty()).then(|| self.dat_folder.trim().into()),
-                    }, ctx);
-                }
-                ui.small("Every scan rereads file bytes. Original files are preserved.");
-                ui.small("Loose ROMs from many systems are checked against active DATs. System identity comes from matching bytes.");
-                ui.add_space(12.0);
-                ui.small("ROMs inside ZIP files are checked too. File organization is an upcoming milestone.");
-            });
-        });
+        }
+        None
     }
 
     /// Returns a file to show in the file manager when its button was pressed.
-    fn details(&self, ctx: &egui::Context) -> Option<PathBuf> {
+    fn details(&mut self, ctx: &egui::Context) -> Option<PathBuf> {
+        let id = self.selected_row?;
+        let mut close = false;
+        let mut lookup = None;
         let mut reveal = None;
         egui::SidePanel::right("details")
-            .default_width(300.0)
-            .width_range(240.0..=650.0)
+            .default_width(320.0)
+            .width_range(246.0..=(ctx.available_rect().width() - 430.0).clamp(246.0,510.0))
+            .frame(theme::panel())
             .resizable(true)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(("details",id)).show(ui, |ui| {
                     ui.add_space(8.0);
-                    ui.heading("File details");
-                    let Some(record) = self.selected_row.and_then(|id| self.records.get(id)) else {
-                        ui.label("Select a row to inspect byte evidence and catalog provenance.");
-                        return;
-                    };
+                    ui.horizontal(|ui|{
+                        ui.heading("File details");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                            close = ui.button("Close").clicked();
+                        });
+                    });
+                    let Some(record) = self.records.get(id) else {return;};
                     ui.label(RichText::new(record.display_name()).strong());
                     ui.label(RichText::new(display_path(&record.path)).weak());
                     if let Some(member) = &record.member {
@@ -788,6 +586,20 @@ impl Skyline {
                             .strong(),
                     );
                     ui.label(&record.result.explanation);
+                    if let Some(first) = record.result.candidates.first()
+                        && !matches!(record.result.status, Verification::Ambiguous)
+                    {
+                        ui.label(RichText::new(&first.entry.game).strong());
+                        ui.label(&first.system);
+                    }
+                    if record.result.candidates.iter().any(|c| c.entry.quality == skyline_core::model::DumpQuality::Suspect) {
+                        ui.colored_label(status_color(&Verification::CrcOnly), "Catalog warning · Suspect dump");
+                    }
+                    if let Some(sha1)=online::unknown_sha1(record){
+                        let action=self.online_action(ui,sha1);
+                        if action==Some(OnlineAction::Configure) {self.show_settings=true;}
+                        if action==Some(OnlineAction::Lookup) {lookup=Some(sha1.to_owned());}
+                    }
                     ui.separator();
                     ui.strong("Format & headers");
                     for note in skyline_core::formats::header_notes(record) { ui.label(note); }
@@ -929,12 +741,23 @@ impl Skyline {
                     }
                 });
             });
+        if let Some(hash) = lookup {
+            self.start(Job::Lookup(hash), ctx);
+        }
+        if close {
+            self.selected_row = None;
+        }
         reveal
     }
 
     /// Arrow/Page/Home/End move the row selection when no text field or popup has the keys.
     fn keyboard_navigation(&mut self, ctx: &egui::Context) {
-        if self.visible.is_empty() || ctx.wants_keyboard_input() || ctx.is_popup_open() {
+        if self.show_settings
+            || self.show_about
+            || self.visible.is_empty()
+            || ctx.wants_keyboard_input()
+            || ctx.is_popup_open()
+        {
             return;
         }
         let page = ((self.viewport_height / ROW_HEIGHT) as isize - 1).max(1);
@@ -962,6 +785,8 @@ impl Skyline {
             .and_then(|id| self.visible.iter().position(|&row| row == id));
         let position = match current {
             Some(position) => (position as isize + step).clamp(0, self.visible.len() as isize - 1),
+            None if ctx.input(|i| i.key_pressed(egui::Key::End)) => self.visible.len() as isize - 1,
+            None if ctx.input(|i| i.key_pressed(egui::Key::Home)) => 0,
             None if step > 0 => 0,
             None => self.visible.len() as isize - 1,
         } as usize;
@@ -974,98 +799,114 @@ impl Skyline {
         }
     }
 
-    fn collection(&mut self, ctx: &egui::Context) {
+    fn collection(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         self.keyboard_navigation(ctx);
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if !self.settings_loaded && self.receiver.is_some() {
-                    ui.disable();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(18).fill(theme::BASE))
+            .show(ctx, |ui| {
+                if self.records.is_empty() {
+                    self.welcome(ui, frame);
+                    return;
                 }
-                ui.heading("Collection");
-                ui.add_space(8.0);
-                let mut changed = false;
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("verification")
-                        .selected_text(
-                            self.status_filter
-                                .as_ref()
-                                .map_or("All results", Verification::label),
-                        )
-                        .show_ui(ui, |ui| {
-                            changed |= ui
-                                .selectable_value(&mut self.status_filter, None, "All results")
-                                .changed();
-                            for status in STATUSES {
-                                let label = status.label();
-                                changed |= ui
-                                    .selectable_value(&mut self.status_filter, Some(status), label)
-                                    .changed();
-                            }
-                        });
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.search)
-                                .hint_text("Search files, systems or catalog titles")
-                                .desired_width(ui.available_width()),
-                        )
-                        .changed();
-                });
-                if changed {
-                    self.filter_rows();
-                }
-            });
-            ui.add_space(6.0);
-            if self.records.is_empty() {
-                ui.add_space(60.0);
-                ui.vertical_centered(|ui| {
-                    ui.heading("Your collection, understood.");
-                    ui.add_space(4.0);
-                    ui.label("Choose your DAT folder and ROM folder, then scan and verify.");
+                ui.horizontal(|ui| {
+                    ui.heading("Collection");
                     ui.label(
-                        RichText::new(
-                            "Skyline picks matching catalogs automatically, entirely offline.",
-                        )
-                        .weak(),
+                        RichText::new(format!("{} files", self.visible.len())).color(theme::MUTED),
                     );
-                });
-                return;
-            }
-            let columns = Columns::new(ui.available_width());
-            self.table_header(ui, &columns);
-            if self.visible.is_empty() {
-                ui.add_space(24.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("No rows match this search and filter.").weak())
-                });
-                return;
-            }
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-            if let Some(offset) = self.scroll_request.take() {
-                area = area.vertical_scroll_offset(offset);
-            }
-            let output = area.show_rows(ui, ROW_HEIGHT, self.visible.len(), |ui, range| {
-                for position in range {
-                    let id = self.visible[position];
-                    match self.table_row(ui, &columns, id, position % 2 == 1) {
-                        Some(RowAction::Select) => self.selected_row = Some(id),
-                        Some(RowAction::Reveal) => {
-                            self.selected_row = Some(id);
-                            self.reveal_file(self.records[id].path.clone());
-                        }
-                        Some(RowAction::CopyPath) => {
-                            self.selected_row = Some(id);
-                            ui.ctx()
-                                .copy_text(display_path(&self.records[id].path).into_owned());
-                            self.status = "File path copied".into();
-                        }
-                        None => {}
+                    if (!self.search.is_empty()
+                        || self.status_filter.is_some()
+                        || self.collection_system.is_some())
+                        && ui.link("Clear filters").clicked()
+                    {
+                        self.search.clear();
+                        self.status_filter = None;
+                        self.collection_system = None;
+                        self.filter_rows();
                     }
+                });
+                ui.horizontal(|ui| {
+                    if !self.settings_loaded && self.receiver.is_some() {
+                        ui.disable();
+                    }
+
+                    let mut changed = false;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("verification")
+                            .selected_text(
+                                self.status_filter
+                                    .as_ref()
+                                    .map_or("All results", Verification::label),
+                            )
+                            .show_ui(ui, |ui| {
+                                changed |= ui
+                                    .selectable_value(&mut self.status_filter, None, "All results")
+                                    .changed();
+                                for status in STATUSES {
+                                    let label = status.label();
+                                    changed |= ui
+                                        .selectable_value(
+                                            &mut self.status_filter,
+                                            Some(status),
+                                            label,
+                                        )
+                                        .changed();
+                                }
+                            });
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.search)
+                                    .hint_text("Search files, systems or catalog titles")
+                                    .desired_width(ui.available_width()),
+                            )
+                            .changed();
+                    });
+                    if changed {
+                        self.filter_rows();
+                    }
+                });
+                ui.add_space(6.0);
+                let columns = Columns::new(ui.available_width());
+                self.table_header(ui, &columns);
+                if self.visible.is_empty() {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("No files match these filters.").weak());
+                        if ui.button("Clear filters").clicked() {
+                            self.search.clear();
+                            self.status_filter = None;
+                            self.collection_system = None;
+                            self.filter_rows();
+                        }
+                    });
+                    return;
                 }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if let Some(offset) = self.scroll_request.take() {
+                    area = area.vertical_scroll_offset(offset);
+                }
+                let output = area.show_rows(ui, ROW_HEIGHT, self.visible.len(), |ui, range| {
+                    for position in range {
+                        let id = self.visible[position];
+                        match self.table_row(ui, &columns, id, position % 2 == 1) {
+                            Some(RowAction::Select) => self.selected_row = Some(id),
+                            Some(RowAction::Reveal) => {
+                                self.selected_row = Some(id);
+                                self.reveal_file(self.records[id].path.clone());
+                            }
+                            Some(RowAction::CopyPath) => {
+                                self.selected_row = Some(id);
+                                ui.ctx()
+                                    .copy_text(display_path(&self.records[id].path).into_owned());
+                                self.status = "File path copied".into();
+                            }
+                            None => {}
+                        }
+                    }
+                });
+                self.scroll_offset = output.state.offset.y;
+                self.viewport_height = output.inner_rect.height();
             });
-            self.scroll_offset = output.state.offset.y;
-            self.viewport_height = output.inner_rect.height();
-        });
     }
 
     fn table_header(&mut self, ui: &mut egui::Ui, columns: &Columns) {
@@ -1088,6 +929,9 @@ impl Skyline {
         .enumerate()
         {
             let cell = columns.cell(rect, index);
+            if cell.width() <= 0.0 {
+                continue;
+            }
             let active = sort.is_some_and(|sort| sort == self.sort);
             let mut color = visuals.weak_text_color();
             if let Some(sort) = sort {
@@ -1191,7 +1035,13 @@ impl Skyline {
             false,
         );
         let matched = match record.result.candidates.as_slice() {
-            [] => RichText::new("—").weak(),
+            [] => online::unknown_sha1(record)
+                .filter(|_| self.online_lookup)
+                .and_then(|sha1| self.suggestions.get(sha1)?.as_ref())
+                .map_or_else(
+                    || RichText::new("—").weak(),
+                    |info| RichText::new(format!("Suggested · {}", info.title)).color(theme::MUTED),
+                ),
             _ if *status == Verification::Ambiguous => RichText::new(format!(
                 "{} candidates · inspect details",
                 record.result.candidates.len()
@@ -1265,8 +1115,8 @@ enum RowAction {
     CopyPath,
 }
 
-const ROW_HEIGHT: f32 = 30.0;
-const HEADER_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = 36.0;
+const HEADER_HEIGHT: f32 = 34.0;
 const CELL_PADDING: f32 = 8.0;
 const STATUSES: [Verification; 7] = [
     Verification::Exact,
@@ -1301,10 +1151,10 @@ struct Columns {
 
 impl Columns {
     fn new(width: f32) -> Self {
-        let status = 164.0;
-        let size = 84.0;
-        let flexible = (width - status - size).max(120.0);
-        let file = if width >= 560.0 {
+        let status = 176.0_f32.min(width * 0.46);
+        let size = if width >= 400.0 { 94.0 } else { 0.0 };
+        let flexible = (width - status - size).max(0.0);
+        let file = if width >= 626.0 {
             flexible * 0.55
         } else {
             flexible
@@ -1364,6 +1214,9 @@ impl eframe::App for Skyline {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll(ctx);
         if self.receiver.is_some()
+            && self.settings_loaded
+            && !self.show_settings
+            && !self.show_about
             && !self.picker_open
             && !self.saving_preferences
             && !ctx.wants_keyboard_input()
@@ -1386,18 +1239,20 @@ impl eframe::App for Skyline {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.controls(ctx, frame);
+        self.settings_window(ctx, frame);
         if let Some(path) = self.details(ctx) {
             self.reveal_file(path);
         }
-        self.collection(ctx);
+        self.collection(ctx, frame);
         egui::Window::new("About Skyline").open(&mut self.show_about).resizable(false).show(ctx, |ui| {
             ui.heading(format!("Skyline {VERSION}"));
-            ui.label("Development build · offline ROM verification");
+            ui.label("ROM manager · Local verification with optional online services");
             ui.label("Read-only prototype for loose and zipped ROMs. File organization is not implemented yet.");
             ui.label(format!("Local database: {}", self.database.display()));
             ui.label("Application license: pending owner selection.");
         });
         self.save_preferences_when_idle(ctx);
+        self.schedule_update(ctx);
         // eframe repaints on input and worker notifications. No continuous idle repaint loop.
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1412,11 +1267,8 @@ impl eframe::App for Skyline {
             let database = self.database.clone();
             // Rendering is finished. Flush the last edit on a worker, including edits
             // made during a job or inside the debounce window, then wait for its receipt.
-            let pending = if self.saving_preferences {
-                self.worker.take()
-            } else {
-                None
-            };
+            // A cancelled catalog job may still hold the SQLite writer lock.
+            let pending = self.worker.take();
             let result = preferences::flush(database, settings, pending);
             if let Err(error) = result {
                 report_error(&format!(
@@ -1496,4 +1348,50 @@ fn run() -> Result<()> {
         Box::new(move |cc| Ok(Box::new(Skyline::new(cc, database)))),
     )
     .map_err(|error| anyhow::anyhow!("Desktop startup failed: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filtering_hides_details_but_never_discards_a_visible_selection() {
+        let mut app = Skyline::empty("unused".into());
+        let record: FileRecord = serde_json::from_str(
+            r#"{
+            "path":"private.zip","member":"Game.gba","size":2,"digests":null,
+            "result":{"status":"Unknown","candidates":[],"rejected":[],"explanation":"test"}
+        }"#,
+        )
+        .unwrap();
+        app.set_records(vec![record], vec![]);
+        app.selected_row = Some(0);
+        app.search = "game.gba".into();
+        app.filter_rows();
+        assert_eq!(app.selected_row, Some(0));
+        app.status_filter = Some(Verification::Exact);
+        app.filter_rows();
+        assert!(app.visible.is_empty() && app.selected_row.is_none());
+    }
+
+    #[test]
+    fn weekly_option_never_contacts_a_provider_on_a_custom_source() {
+        let mut app = Skyline::empty("unused".into());
+        app.settings_loaded = true;
+        app.managed_info = Some(
+            serde_json::from_str(
+                r#"{
+          "release":"fixture","url":"","sha256":"","bytes":1,
+          "installed":1,"checked":1,"catalogs":1,"entries":2
+        }"#,
+            )
+            .unwrap(),
+        );
+        app.managed = true;
+        app.schedule_update(&egui::Context::default());
+        assert!(app.receiver.is_none());
+        app.weekly_updates = true;
+        app.managed = false;
+        app.schedule_update(&egui::Context::default());
+        assert!(app.receiver.is_none());
+    }
 }

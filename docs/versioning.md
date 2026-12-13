@@ -18,7 +18,9 @@ main additionally holds publication scripts and current documentation.
 Routine main checks do not redistribute freshly rebuilt binaries under an already
 used version. Manual testing-artifact distribution requires an unused version for
 changed binary bytes. Documentation-only commits publish no new binaries and can
-retain the version. The next different distributed build must be 0.0.4 or later.
+retain the version. The local 0.0.4 development package includes the managed database
+and optional Hasheous lookup. It is unsigned and has no public tag. Use 0.0.5
+or later for the next different distributed binaries.
 
 Windows testing releases use `.github/windows-release.json` to pin an already
 successful CI run, its exact source SHA, Windows artifact ID/name and SHA-256.

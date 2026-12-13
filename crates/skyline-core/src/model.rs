@@ -185,6 +185,14 @@ pub struct FileFormat {
 }
 
 impl FileRecord {
+    /// For format and system hints only. Never open a member name as a path.
+    pub fn content_path(&self) -> &std::path::Path {
+        self.member
+            .as_deref()
+            .map(std::path::Path::new)
+            .unwrap_or(&self.path)
+    }
+
     /// The file name, or for a ZIP member `Archive.zip › member`. A one-ROM ZIP named
     /// after its ROM (the usual layout) shows just the archive name.
     pub fn display_name(&self) -> String {

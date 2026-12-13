@@ -1,6 +1,6 @@
 # DAT folders
 
-Choose one reference folder and one ROM folder. DAT selection starts background
+Under **Settings → Custom DAT folder**, choose a folder instead of the [managed database](game-database.md). DAT selection starts background
 indexing; **Scan and verify** refreshes the source before hashing the collection.
 Nested `.dat`/`.xml` files are discovered case-insensitively. Every supported catalog
 participates; exact byte evidence selects the applicable entry and representation.
@@ -17,7 +17,7 @@ system. Unique non-generic extensions declared by new catalogs supply hints auto
 A hint cannot verify, relabel, or resolve a file. Unrecognized/custom catalog
 labels are accepted, with parenthesized suffixes grouped for presentation only.
 
-Import problems and the complete catalog list live under **Reference details**.
+Import problems and the complete catalog list live under **Settings → Active catalog details**.
 A bad unrelated DAT does not interrupt other catalogs or open a popup. Missing
 catalog feedback concerns families suggested by the user's actual collection.
 Read errors, unsupported representations and identity conflicts remain visible on
@@ -30,7 +30,7 @@ the affected file rows. Provider licensing/origin information stays inspectable.
 - Identical copies share one immutable catalog snapshot. Each source path records
   its current working snapshot; folder iteration order does not pick a winner.
 - A successful replacement activates the new snapshot. Removed files retire from
-  future scans. Existing snapshots and historical scan results are never deleted.
+  future scans. Evidence cited by the saved scan is retained. Unused snapshots are pruned.
 - A failed read/parse keeps that path's previous working snapshot, if available;
   other valid files activate. Incomplete directory enumeration conservatively keeps
   unseen previous members instead of assuming they were removed.
@@ -41,7 +41,7 @@ the affected file rows. Provider licensing/origin information stays inspectable.
 - Desktop matching uses the selected source only. CLI scans use all current folder
   memberships plus deliberate single-DAT imports. Schema-1/2 catalogs migrate as
   manual imports; selecting a folder isolates legacy overrides automatically.
-- Settings revision 2 saves the source path, removes the obsolete selected-DAT scan
+- Settings revision 3 retains the source path, removes the obsolete selected-DAT scan
   restriction, and migrates old collection filters to display families. Restoring
   preferences never triggers a filesystem scan or indexing job.
 
@@ -52,7 +52,7 @@ a stable parent tree is assumed; hardened descriptor-relative traversal is open.
 
 ## Bounds and validation
 
-Per-DAT limits remain 64 MiB, one million ROM entries, XML depth 32 and 8 KiB fields.
+Per-DAT limits are 128 MiB, one million ROM entries, XML depth 32 and 8 KiB fields.
 One folder refresh permits 4,096 DAT/XML files, 2 GiB successfully read input,
 ten million distinct active entries, directory depth 64 and 100,000 filesystem
 entries. Reports retain at most 256 problems plus an omitted count. Entries live in
@@ -71,7 +71,7 @@ cited by the saved scan's evidence stay until a later scan no longer cites them.
 A catalog that cannot be re-derived after a parser change keeps its previous entries
 and produces a warning; it never prevents the database from opening. The refresh is
 retried on the next open. Unsupported
-schemas/encodings are recorded per file; there is no automatic download or DTD fetch.
+schemas/encodings are recorded per file; custom DAT parsing performs no network requests.
 
 Synthetic tests cover mixed GBA/N64/3DS sources, nested/duplicate copies, both N64
 byte layouts, unknown hints, preserved ambiguity, updates/removals, broken input,
@@ -87,7 +87,9 @@ cargo run --locked --release -p skyline-core --example folder_baseline -- /path/
 Windows native picker/scaling/accessibility and actual GUI responsiveness remain
 open acceptance checks. Compiling or passing core tests does not establish them.
 
-## Complete Fresh1G1R compatibility target
+## Historical Fresh1G1R folder compatibility check
+
+The provider moved to [release archives](game-database.md) in November 2026.
 
 Owner-selected source: [daily-virgin-dat/no-intro](https://github.com/UnluckyForSome/Fresh1G1R/tree/main/daily-virgin-dat/no-intro), checked at commit
 `f54f00d9b9f7b4157e0fbdb80da5e94f6b29a5f2` on 2026-10-12. The checkout has 250

@@ -451,7 +451,7 @@ fn oversized_input_is_quiet_and_discovery_limit_retains_previous_activation() {
         .sync_catalog_folder(&dats, &Cancellation::default(), |_, _, _| {})
         .unwrap();
     assert_eq!((report.catalogs, report.issues.len()), (1, 1));
-    assert!(report.issues[0].explanation.contains("64 MiB"));
+    assert!(report.issues[0].explanation.contains("128 MiB"));
     for i in 0..skyline_core::catalog_folder::MAX_FOLDER_FILES {
         std::fs::write(dats.join(format!("extra-{i}.dat")), "bad").unwrap();
     }
@@ -584,4 +584,38 @@ fn unknown_future_extension_gets_a_labelled_hint_and_filter_without_verification
     );
     assert_eq!(rows[0].result.status, Verification::Unknown);
     assert!(rows[0].result.candidates.is_empty());
+}
+
+#[test]
+fn cli_invalid_reference_choices_keep_the_previous_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let roms = temp.path().join("roms");
+    std::fs::create_dir(&roms).unwrap();
+    std::fs::write(roms.join("original.gb"), b"abc").unwrap();
+    let database = temp.path().join("state.db");
+    let scan = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_skyline-cli"))
+            .current_dir(temp.path())
+            .arg("scan")
+            .arg(&database)
+            .arg(&roms)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(scan(&[]).status.success());
+    std::fs::remove_file(roms.join("original.gb")).unwrap();
+    for (args, hint) in [
+        (&["--dats", "unindexed"][..], "import-folder"),
+        (&["--managed"][..], "update-database"),
+        (&["--dats", "dats", "--managed"][..], "one source"),
+        (&["--managed", "--dats", "dats"][..], "one source"),
+    ] {
+        let output = scan(args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(hint));
+        let saved = Store::open(&database).unwrap().collection().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].path.ends_with("original.gb"));
+    }
 }

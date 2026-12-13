@@ -193,6 +193,9 @@ fn settings_round_trip_and_future_optional_fields_preserve_choices() {
     let mut store = Store::open(&path).unwrap();
     let settings = AppSettings {
         revision: skyline_core::settings::SETTINGS_REVISION,
+        managed: true,
+        weekly_updates: true,
+        online_lookup: true,
         dat_path: "references/synthetic.dat".into(),
         dat_folder: "references".into(),
         root_path: "roms/試験".into(),
@@ -339,4 +342,16 @@ fn concurrent_first_opens_serialize_schema_migration() {
     for worker in workers {
         assert_eq!(worker.join().unwrap().unwrap(), AppSettings::default());
     }
+}
+
+#[test]
+fn cancelled_collection_save_preserves_completed_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let saved = v1_database(&path, &imported());
+    let mut store = Store::open(&path).unwrap();
+    let cancel = Cancellation::default();
+    cancel.cancel();
+    assert!(store.save_scan_cancellable(&[], &cancel).is_err());
+    assert_eq!(store.collection().unwrap()[0].path, saved.path);
 }

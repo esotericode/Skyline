@@ -80,7 +80,8 @@ pub fn system_hint(path: &Path) -> Option<&'static str> {
 
 pub fn row_in_family(record: &FileRecord, family: &str) -> bool {
     if record.result.candidates.is_empty() {
-        system_hint(&record.path) == Some(family)
+        record.result.status == Verification::Unknown
+            && system_hint(record.content_path()) == Some(family)
     } else {
         record
             .result
@@ -140,8 +141,12 @@ pub fn collection_systems(
         }
         // New/obscure catalogs supply hints automatically when an extension belongs
         // to exactly one family. Shared generic extensions never force a system guess.
-        let hint = system_hint(&record.path).or_else(|| {
-            let extension = record.path.extension()?.to_str()?.to_ascii_lowercase();
+        let hint = system_hint(record.content_path()).or_else(|| {
+            let extension = record
+                .content_path()
+                .extension()?
+                .to_str()?
+                .to_ascii_lowercase();
             // bin/rom/img/raw/wav are generic even when the folder only happens
             // to contain one system's DAT; do not guess from unrelated content.
             if matches!(extension.as_str(), "bin" | "rom" | "img" | "raw" | "wav") {

@@ -1,6 +1,6 @@
 # Skyline foundation
 
-Status: first read-only development slice, version 0.0.2. M0/M1 remain partial
+Status: read-only development build, version 0.0.4. M0/M1 remain partial
 until the platform and performance evidence in AGENTS.md is recorded.
 
 ## Decisions
@@ -33,9 +33,9 @@ never filename/extension inference. Import preserves
 exact XML bytes in an immutable SHA-256 snapshot with local origin, timestamp, DAT
 name/version, format, and unknown license status. External DOCTYPE identifiers are
 inert; internal DTD subsets/entities are rejected. UTF-8 Logiqx only, capped at
-64 MiB, one million entries, 32 levels and 8192 bytes per attribute/header field. Valid empty catalogs and unspecified
+128 MiB, one million entries, 32 levels and 8192 bytes per attribute/header field. Valid empty catalogs and unspecified
 sizes are accepted; descriptive reference header fields are retained.
-Failed imports retain prior catalogs. No provider requests or ROM uploads exist.
+Failed imports retain prior catalogs. Local import and scan perform no provider requests. See [online services](game-database.md) for explicit actions.
 
 Digest indexes find candidates; comparisons check all supplied supported digests
 and expected size. CRC-only results have reduced confidence, nodump cannot verify,
@@ -66,11 +66,11 @@ required before an executor. Every scan rehashes; no size/mtime hash cache exist
 One background job includes database I/O. A bounded 16-message channel throttles
 progress to 100 ms. Cancellation checks parser events, entries and 64 KiB reads.
 Completed scans transactionally replace the last saved collection. Cancelled/failed
-scans retain saved data; partial rows are temporary. SQLite uses WAL/FULL synchronous.
+scans retain saved data; the prior completed collection remains visible. SQLite uses WAL/FULL synchronous.
 Results are historical evidence. Search/sort runs on bounded in-memory rows on the
 GUI thread; measure it and move/index/page it if the target is exceeded.
 
-Database schema 3 records a parser revision for each derived catalog cache and one
+Database schema 4 records a parser revision for each derived catalog cache and one
 bounded preferences row. Opening schema 1 acquires an immediate transaction, checks
 each preserved snapshot's SHA-256/size and reparses its entries, keeping original
 origin/provider/license/time. Snapshot bytes and saved scan evidence remain unchanged.
@@ -84,10 +84,9 @@ allow fingerprint-cache hits without XML parsing or full catalog JSON decoding.
 Folder sync runs inside an immediate transaction. Input read/parse failures are
 per-file; DB failures, cancellation and aggregate limits roll back the whole batch.
 Replaced/removed files retire from activation, retaining snapshots and scan evidence.
-The desktop uses the chosen folder only; CLI scans use active folders plus manual
-imports. See [catalog folders](catalog-folders.md) for complete activation rules.
+The desktop uses the selected source. The CLI supports a managed-only index, a folder-only index and all active catalogs. See [catalog folders](catalog-folders.md) for complete activation rules.
 
-Preferences include the DAT folder, ROM path, exclusions, query, family/status filters
+Preferences revision 3 adds managed source selection and two default-off network options. Preferences include the DAT folder, ROM path, exclusions, query, family/status filters
 and sort. Revision 2 retires the previous single-catalog selection and maps saved
 system filters to display families. Older manual imports/overrides remain stored;
 folder intake always uses each DAT's own label. Display grouping never rewrites
@@ -104,7 +103,7 @@ restoration before accepting edits. JSON preferences remain capped at 1 MiB.
 rfd 0.15.4 supplies native folder pickers on a worker, parented to eframe. Choosing
 a DAT folder explicitly requests indexing; this supersedes the old fill-path-only
 DAT picker. Choosing a ROM folder fills the path; **Scan and verify** stays explicit.
-Every scan refreshes the DAT source first. A previously indexed offline source uses
+Custom-folder scans refresh that source first. Managed scans use the installed database directly. A previously indexed offline source uses
 its saved active references with a visible warning; an unavailable new source stops
 the scan. Cancellation closes no windows or source files unexpectedly. While a picker
 holds parent handles, quitting waits for it to return and does not start a new intake.
@@ -115,4 +114,4 @@ Interactive Windows/Linux dialog checks still need platform validation.
 Structured metadata, expected-entry selection, per-system preference profiles,
 Windows GUI/accessibility/scaling, interactive dialog validation and resource/latency
 baselines. 7z/RAR and disc adapters, planning, copy/move, journals/history,
-recovery and undo are not implemented. Provider download adapters remain disabled.
+recovery and undo are not implemented.
