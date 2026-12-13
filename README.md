@@ -15,6 +15,9 @@ for project requirements and progress.
 [Download Skyline 0.0.6](https://github.com/esotericode/Skyline/releases/download/v0.0.6/Skyline-v0.0.6-windows-x64.zip)
 or read the [release notes and checksums](https://github.com/esotericode/Skyline/releases/tag/v0.0.6).
 Extract the ZIP and run `Skyline.exe`. The application needs OpenGL 2 or later.
+If Windows reports a missing `VCRUNTIME140.dll`, install the x64
+[Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
+and reopen Skyline.
 This unsigned testing prerelease is read-only. Interactive Windows acceptance
 is still pending.
 
