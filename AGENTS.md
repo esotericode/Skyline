@@ -10,7 +10,7 @@ Build a desktop ROM manager that helps users understand, verify, rename, and org
 
 Product name: **Skyline**, confirmed by the owner on 2026-10-12. Every published testing/general build must use a coherent incrementing version, starting at 0.0.1, and expose that version in the UI. The root Cargo workspace version is the single source; see `docs/versioning.md` for release rules. Development artifacts distributed 0.0.1, 0.0.2 and 0.0.3. The owner requested promotion of the latest ZIP/reveal branch and publication of its checked Windows 0.0.3 binaries as a testing prerelease; general-release acceptance remains incomplete.
 
-The 0.0.4 development package added managed catalogs and opt-in online suggestions. The 0.0.5 testing package updates Rust and compatible dependencies. The latest published Windows testing release remains 0.0.3.
+The 0.0.4 development package added managed catalogs and opt-in online suggestions. The 0.0.5 testing package updates Rust and compatible dependencies. The native GitHub Windows build uses 0.0.6 to distinguish it from earlier local builds.
 
 Deliver Windows support first, while keeping the core portable for a later Linux release. The program should work offline after reference catalogs have been imported. LLM agents may help develop the software; operating the application must not require an LLM or a paid cloud service.
 
@@ -285,7 +285,7 @@ Last updated: 2026-12-12.
 | T019 | Optional online identification of unknown files | done | Owner priority, T010 | Hasheous per-file SHA-1 suggestions, memory-only cache, explicit action and privacy disclosure. Mock tests and public hash check passed. |
 | T020 | Existing app review and fixes | done | Owner priority, T004/T005/T014 | Reviewed before provider integration. Fixed hidden selection, ZIP hints and budgets, scan cancellation, catalog consistency and audited dependencies. Windows acceptance remains with T005/T013/T014. |
 | T021 | Rust upgrade and software review | done | Owner priority, T001 | Rust 1.100.1, five compatible direct crate updates, locked dependency audit, workflow actions and version 0.0.5. Breaking updates and platform limits are documented in docs/dependencies.md and the handoff. |
-| T022 | Promote the managed database and updated Rust build to main and publish Windows x64 | in_progress | Owner request, T010/T019/T020/T021 | Build a checked Windows 0.0.6 candidate, pin its provenance and verify the release and checksums. |
+| T022 | Promote the managed database and updated Rust build to main and publish Windows x64 | in_progress | Owner request, T010/T019/T020/T021 | GitHub candidate af8a513 passed for Windows and Linux. Manifest pinned. Verify the published release, tag and checksums. |
 
 ### Decision record
 
@@ -348,6 +348,7 @@ Append entries here after substantive work. Preserve prior entries and identify 
 | 2026-12-12 | T010 / T019 | done for these providers | Managed database, custom source switch, update CLI, rollback, opt-in scheduler and per-file Hasheous suggestions. Live 260-catalog import, unchanged recheck, public sample lookup, 92 Linux tests, two cross-built Windows binaries. See latest handoff. | Native Windows testing, publication and other providers remain separate. |
 | 2026-12-12 | T021 | done | Reviewed all 17 direct crate pins, updated Rust, compatible pins and CI actions. Rechecked the lockfile and verified scan equivalence to 0.0.4. | Four unmaintained dependencies. Desktop migration and Windows runtime checks remain open. |
 | 2026-12-12 | T022 / release candidate | in_progress | Advanced the package version for the distinct GitHub build. Updated CI, Windows notices, guide, release notes and development packaging. | Check CI and pin the artifact before main publication. |
+| 2026-12-12 | T022 / native Windows candidate verified | in_progress | af8a513 passed [CI 49063057759](https://github.com/esotericode/Skyline/actions/runs/49063057759). 87 Windows and 92 Linux tests passed. Downloaded artifact 16655225655 and verified archive, all internal hashes and both x64 executable types. | Promote to main, publish and verify the public assets. |
 
 ### Previous handoff — DOC-002 (preserved)
 
@@ -489,8 +490,15 @@ Append entries here after substantive work. Preserve prior entries and identify 
 - Windows-target Clippy passed with `cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnullvm -- -D warnings`. Both `cargo rustc --locked --release --target x86_64-pc-windows-gnullvm -p skyline-core --bin skyline-cli -- -C link-arg=-static` and the equivalent skyline-desktop build passed with LLVM-MinGW. PE import checks show that this pair of executables no longer needs the separate libunwind.dll. The unsigned 0.0.5 Windows x64 testing package and the matching source archive are outside Git.
 - Next run Windows MSVC CI on the 0.0.5 changes when pushed, check native desktop behavior, and address the font dependency in a dedicated UI migration. This session did not run Windows or publish anything.
 
-### Latest handoff — 2026-12-12 Windows 0.0.6 candidate
+### Previous handoff — 2026-12-12 Windows 0.0.6 candidate (preserved)
 
 - T022 on `feat/managed-game-database`, pending commit from 2f3bd02. The owner requested a push to main and publication to GitHub Releases. Application sources match the 0.0.5 package. 0.0.6 is the next unused testing version for a new Windows build.
 - Includes T021 changes above and updates to Cargo.toml, Cargo.lock, README, CHANGELOG, AGENTS, docs/architecture.md, docs/versioning.md, docs/releases/0.0.6.md, docs/BSL-1.0.txt, .github/workflows/ci.yml, scripts/package-dev-build.sh and scripts/windows-notices.py. Tested notice generation for Windows MSVC locally. The full locked metadata covers host build dependencies too.
 - Next validate candidate CI, pin its Windows artifact in .github/windows-release.json, then verify the main workflow, tag and public assets. T009 and native desktop acceptance stay open.
+
+### Latest handoff — 2026-12-12 Windows testing release 0.0.6
+
+- T022, owner requested main promotion and a GitHub Windows release. The Rust 1.100.1 changes, desktop and game database are in [af8a513](https://github.com/esotericode/Skyline/commit/af8a513d16cb7efe37cf2655afb9c1236e3b4d73) on feat/managed-game-database, based on 2f3bd02. The main publication change updates .github/windows-release.json, scripts/publish-windows-release.py and this handoff, pending commit. No application code changes during publication.
+- Fedora Linux development checks passed for the candidate with `cargo fmt --all -- --check`, `cargo test --locked --workspace` (92), `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo build --locked --workspace --release`, CLI/desktop version checks, actionlint, bash syntax, Python compilation and `git diff --check`. Local publisher rehearsal checked corruption rejection, ZIP integrity, unchanged executable bytes and retry behavior.
+- [Candidate CI](https://github.com/esotericode/Skyline/actions/runs/49063057759) passed on Windows and Linux, including lint, locked release builds and version checks. The reviewed Windows candidate contains the two executables and Windows dependency notices. Artifact 16655225655, 8,887,001 bytes, SHA-256 `f5fd1de10c2fa7b7f530a90a9f679ceca6ecee1c7b42135dffe74465ea33e5be`. GUI SHA-256 `4faa75aed8bfadf799c1993395407f4c8d2ef61b1e1a8b6f704c2fdb8c4c4a4d`. CLI SHA-256 `3b89d4af9982b629f41b6fa90441397d10ae73f6f3ce95010a0ef88434f1430b`.
+- The publisher uses versioned notes, requires the pinned Rust version and the complete Windows file list, supplies a quick start and documentation, and keeps both tested executables intact. Next verify the main run and public tag, then re-download the release and confirm its checksums. Native Windows desktop acceptance, license selection, final notice review and the remaining T009 work stay open. Use 0.0.7 or later for the next different distributed binaries.

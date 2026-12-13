@@ -1,8 +1,8 @@
 {
-  "version": "0.0.3",
-  "source_commit": "097518d04818d5afff9ba75c68e5a8f71920b265",
-  "run_id": 38329065501,
-  "artifact_id": 11781278519,
-  "artifact_name": "Skyline-v0.0.3-dev.097518d0-windows-x64",
-  "artifact_sha256": "96b988fd741abce5d44fcd74a4f76be72a18cfbb7d903d0f00e50edb957d47e9"
+  "version": "0.0.6",
+  "source_commit": "af8a513d16cb7efe37cf2655afb9c1236e3b4d73",
+  "run_id": 49063057759,
+  "artifact_id": 16655225655,
+  "artifact_name": "Skyline-v0.0.6-dev.af8a513d-windows-x64",
+  "artifact_sha256": "f5fd1de10c2fa7b7f530a90a9f679ceca6ecee1c7b42135dffe74465ea33e5be"
 }

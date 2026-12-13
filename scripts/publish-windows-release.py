@@ -64,9 +64,14 @@ def publish():
                     "Unsafe artifact member path")
             require(item.filename not in contents, "Duplicate artifact member")
             contents[item.filename] = archive.read(item)
-    # upload-artifact strips the staging folder. Require the expected root files.
-    required = {"Skyline.exe", "skyline-cli.exe", "BUILD-INFO.txt", "SHA256SUMS.txt"}
-    require(required <= contents.keys(), "Expected Windows package files are missing")
+    # The packaging script produces a flat staging directory. Keep the public
+    # archive limited to these reviewed files, even if the artifact changes.
+    required = {
+        "Skyline.exe", "skyline-cli.exe", "BUILD-INFO.txt", "SHA256SUMS.txt",
+        "README.md", "CHANGELOG.md", "GAME-DATABASE.md", "dependency-inventory.tsv",
+        "THIRD-PARTY-DEPENDENCIES.md", "THIRD-PARTY-NOTICES.txt", "RUST-LIBRARY-NOTICES.html",
+    }
+    require(required == contents.keys(), "Unexpected Windows package contents")
     expected = {}
     for line in contents["SHA256SUMS.txt"].decode().splitlines():
         digest, name = line.split(maxsplit=1)
@@ -76,8 +81,10 @@ def publish():
     for name, digest in expected.items():
         require(sha(contents[name]) == digest, f"Checksum failed for {name}")
     build_info = contents["BUILD-INFO.txt"].decode()
-    require(f"Version: {version} " in build_info and f"Commit: {commit}" in build_info,
-            "Embedded build provenance differs")
+    require(f"Version: {version} " in build_info and f"Commit: {commit}" in build_info
+            and "Platform: windows-x64" in build_info, "Embedded build provenance differs")
+    toolchain = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    require(f"Toolchain: rustc {toolchain} " in build_info, "Rust toolchain mismatch")
     binaries = {name: sha(contents[name]) for name in ("Skyline.exe", "skyline-cli.exe")}
     for name in binaries:
         require(contents[name].startswith(b"MZ"), f"{name} is not a Windows executable")
@@ -87,15 +94,36 @@ def publish():
     contents["CHANGELOG.md"] = (ROOT / "CHANGELOG.md").read_bytes()
     contents["BUILD-INFO.txt"] = (
         f"Skyline Windows testing release\nVersion: {version}\nCommit: {commit}\n"
-        f"Platform: windows-x64\nCI run: {config['run_id']}\n"
+        f"Platform: windows-x64\nToolchain: rustc {toolchain}\nCI run: {config['run_id']}\n"
         f"Original artifact: {config['artifact_id']}\n"
         f"Original artifact SHA-256: {config['artifact_sha256']}\n\n"
         "Executable bytes are unchanged from the checked development build.\n"
-        "Read-only loose/ZIP ROM verification with automatic DAT-folder intake.\n"
+        "Read-only loose/ZIP ROM verification with managed No-Intro or custom DATs.\n"
+        "Weekly updates and per-file Hasheous suggestions are off by default.\n"
         "No file organization, copying, moving or recovery workflow yet.\n"
         "Native Windows GUI acceptance remains pending. Builds are unsigned.\n"
         "Application code license remains pending owner selection. The dependency\n"
-        "inventory is included; full dependency-notice review remains open.\n"
+        "inventory and license texts are included. Final notice review is pending.\n"
+    ).encode()
+    # Keep the guides together so links work after extracting the ZIP.
+    for source, target in {
+        "GAME-DATABASE.md": "docs/game-database.md",
+        "THIRD-PARTY-DEPENDENCIES.md": "docs/dependencies.md",
+        "dependency-inventory.tsv": "docs/dependency-inventory.tsv",
+    }.items():
+        contents[target] = contents.pop(source)
+    for name in ("AGENTS.md", "rust-toolchain.toml", "docs/architecture.md",
+                 "docs/catalog-folders.md", "docs/formats.md", "docs/performance.md",
+                 "docs/versioning.md", f"docs/releases/{version}.md"):
+        contents[name] = (ROOT / name).read_bytes()
+    contents["START-HERE.txt"] = (
+        f"Skyline {version} for Windows x64\n\n"
+        "1. Extract the whole ZIP and run Skyline.exe.\n"
+        "2. Choose Download game database or use a custom DAT folder in Settings.\n"
+        "3. Select a ROM folder and choose Scan and verify.\n\n"
+        "Scans are read-only. Weekly updates and Hasheous lookups default to off.\n"
+        "See docs/game-database.md for storage, privacy and recovery details.\n"
+        "This unsigned testing release requires OpenGL 2 or later.\n"
     ).encode()
     contents["SHA256SUMS.txt"] = "".join(
         f"{sha(contents[name])}  {name}\n"
@@ -112,12 +140,12 @@ def publish():
     with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for filename in sorted(contents):
             # Fixed timestamp makes retrying publication produce the same archive.
-            info = zipfile.ZipInfo(f"{name}/{filename}", (2026, 10, 13, 0, 0, 0))
+            info = zipfile.ZipInfo(f"{name}/{filename}", (1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, contents[filename])
     checksum = out / f"{name}.zip.sha256"
     checksum.write_text(f"{sha(package.read_bytes())}  {package.name}\n")
-    notes = (ROOT / "docs/releases/0.0.3.md").read_text()
+    notes = (ROOT / "docs/releases" / f"{version}.md").read_text()
     notes += f"\nBuilt source: `{commit}`. CI: https://github.com/{REPO}/actions/runs/{config['run_id']}.\n"
     notes += "\nExecutable SHA-256:\n\n" + "\n".join(
         f"- `{filename}`: `{digest}`" for filename, digest in binaries.items()
